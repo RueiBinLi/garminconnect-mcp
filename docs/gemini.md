@@ -21,9 +21,8 @@ This repo includes `.gemini/settings.json`:
 {
   "mcpServers": {
     "garmin": {
-      "command": "/path/to/garminconnect-mcp/.venv/bin/garminconnect-mcp",
-      "args": [],
-      "cwd": "/path/to/garminconnect-mcp",
+      "command": ".venv/bin/garminconnect-mcp",
+      "args": ["serve"],
       "timeout": 600000,
       "trust": false
     }
@@ -51,7 +50,7 @@ want this MCP server available outside this repo.
 You can also add the same server globally with Gemini CLI:
 
 ```bash
-gemini mcp add --scope user garmin /path/to/garminconnect-mcp/.venv/bin/garminconnect-mcp
+gemini mcp add --scope user garmin /absolute/path/to/garminconnect-mcp/.venv/bin/garminconnect-mcp serve
 ```
 
 Gemini CLI stores user-scoped settings at:

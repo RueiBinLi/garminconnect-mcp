@@ -51,6 +51,12 @@ class SyntheticRecoveryClient:
     def get_stress_data(self, day: str) -> Any:
         return self._result("get_stress_data", day)
 
+    def get_training_readiness(self, day: str) -> Any:
+        return self._result("get_training_readiness", day)
+
+    def get_training_status(self, day: str) -> Any:
+        return self._result("get_training_status", day)
+
 
 def provider(client: SyntheticRecoveryClient) -> GarminRecoveryProvider:
     return GarminRecoveryProvider(lambda: client)
@@ -64,6 +70,12 @@ def test_recovery_provider_dispatches_each_read_only_endpoint() -> None:
         ("hrv", {"hrvSummary": None}, "get_hrv_data"),
         ("body_battery", [], "get_body_battery"),
         ("stress", {"calendarDate": "2030-04-12"}, "get_stress_data"),
+        ("training_readiness", [], "get_training_readiness"),
+        (
+            "training_status",
+            {"mostRecentTrainingStatus": None},
+            "get_training_status",
+        ),
     ]
     for method_name, response, endpoint in cases:
         client = SyntheticRecoveryClient(response=response)
@@ -85,12 +97,12 @@ def test_recovery_provider_rejects_invalid_dates_before_call(invalid: str) -> No
 
 def test_hrv_range_is_inclusive_ordered_and_bounded() -> None:
     client = SyntheticRecoveryClient(response={"hrvSummaries": []})
-    assert provider(client).hrv_range("2030-04-01", "2030-04-14") == []
-    assert client.calls == [("get_hrv_data_range", ("2030-04-01", "2030-04-14"))]
+    assert provider(client).hrv_range("2030-04-01", "2030-05-01") == []
+    assert client.calls == [("get_hrv_data_range", ("2030-04-01", "2030-05-01"))]
 
     for start, end in [
         ("2030-04-15", "2030-04-14"),
-        ("2030-04-01", "2030-04-15"),
+        ("2030-04-01", "2030-05-02"),
     ]:
         with pytest.raises(InvalidRecoveryRequestError):
             provider(SyntheticRecoveryClient()).hrv_range(start, end)

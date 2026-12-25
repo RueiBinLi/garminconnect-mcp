@@ -35,6 +35,12 @@ approval_mode = "auto"
 [mcp_servers.garmin.tools.garmin_stress]
 approval_mode = "auto"
 
+[mcp_servers.garmin.tools.garmin_training_readiness]
+approval_mode = "auto"
+
+[mcp_servers.garmin.tools.garmin_training_status]
+approval_mode = "auto"
+
 [mcp_servers.garmin.tools.garmin_running_heart_rate_zones]
 approval_mode = "auto"
 

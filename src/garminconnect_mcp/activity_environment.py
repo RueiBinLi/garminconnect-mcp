@@ -24,20 +24,24 @@ class ActivityWeatherObservation(TypedDict):
 
     activity_id: str
     observed_at: str | None
-    temperature: float | None
-    apparent_temperature: float | None
-    dew_point: float | None
+    temperature_c: float | None
+    temperature_f: float | None
+    apparent_temperature_c: float | None
+    apparent_temperature_f: float | None
+    dew_point_c: float | None
+    dew_point_f: float | None
     relative_humidity_pct: float | None
     wind_speed: float | None
     wind_gust: float | None
-    wind_direction: float | None
+    wind_direction_deg: float | None
     wind_direction_compass_point: str | None
     weather_condition: str | None
     weather_condition_id: str | None
     weather_station_present: bool
     weather_station_timezone: str | None
     source: str
-    units_verified: bool
+    temperature_units_verified: bool
+    wind_units_verified: bool
 
 
 class MalformedActivityTemperatureResponseError(RuntimeError):
@@ -147,13 +151,20 @@ def _iso_datetime_with_offset(value: Any) -> str | None:
     return text if parsed.tzinfo is not None else None
 
 
+def _fahrenheit_to_celsius(value: float | None) -> float | None:
+    if value is None:
+        return None
+    return round((value - 32.0) * 5.0 / 9.0, 1)
+
+
 def normalize_activity_weather(
     raw: Any, *, activity_id: str
 ) -> ActivityWeatherObservation:
     """Normalize a historical Garmin weather-station observation.
 
-    Temperature and wind units are intentionally left unqualified because the
-    unofficial endpoint's unit semantics have not been verified.
+    Garmin's activity weather endpoint returns temperatures in Fahrenheit even
+    for metric accounts; both Fahrenheit and converted Celsius values are
+    exposed. Wind speed/gust units remain unverified and unit-neutral.
     """
     if not isinstance(raw, dict):
         raise MalformedActivityWeatherResponseError(
@@ -168,21 +179,29 @@ def normalize_activity_weather(
     if not station_present:
         weather_station = {}
 
+    temp_f = _number(raw.get("temp"))
+    apparent_f = _number(raw.get("apparentTemp"))
+    dew_point_f = _number(raw.get("dewPoint"))
+
     return {
         "activity_id": activity_id,
         "observed_at": _iso_datetime_with_offset(raw.get("issueDate")),
-        "temperature": _number(raw.get("temp")),
-        "apparent_temperature": _number(raw.get("apparentTemp")),
-        "dew_point": _number(raw.get("dewPoint")),
+        "temperature_c": _fahrenheit_to_celsius(temp_f),
+        "temperature_f": temp_f,
+        "apparent_temperature_c": _fahrenheit_to_celsius(apparent_f),
+        "apparent_temperature_f": apparent_f,
+        "dew_point_c": _fahrenheit_to_celsius(dew_point_f),
+        "dew_point_f": dew_point_f,
         "relative_humidity_pct": _number(raw.get("relativeHumidity")),
         "wind_speed": _number(raw.get("windSpeed")),
         "wind_gust": _number(raw.get("windGust")),
-        "wind_direction": _number(raw.get("windDirection")),
+        "wind_direction_deg": _number(raw.get("windDirection")),
         "wind_direction_compass_point": _text(raw.get("windDirectionCompassPoint")),
         "weather_condition": _text(weather_type.get("desc")),
         "weather_condition_id": _identifier(weather_type.get("weatherTypePk")),
         "weather_station_present": station_present,
         "weather_station_timezone": _text(weather_station.get("timezone")),
         "source": "garmin_activity_weather_station",
-        "units_verified": False,
+        "temperature_units_verified": True,
+        "wind_units_verified": False,
     }

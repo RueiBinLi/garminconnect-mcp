@@ -832,7 +832,7 @@ def test_scheduled_range_includes_flat_future_calendar_workouts() -> None:
         ("2030-4-01", "2030-04-02"),
         ("2030-02-30", "2030-04-02"),
         ("2030-04-02", "2030-04-01"),
-        ("2030-04-01", "2030-05-02"),
+        ("2030-04-01", "2030-06-02"),
     ],
 )
 def test_scheduled_workouts_rejects_invalid_ranges_before_call(
@@ -844,6 +844,16 @@ def test_scheduled_workouts_rejects_invalid_ranges_before_call(
         provider(client).scheduled_workouts(start_date, end_date)
 
     assert client.calls == []
+
+
+def test_scheduled_workouts_allows_up_to_62_days() -> None:
+    client = SyntheticClient()
+    assert provider(client).scheduled_workouts("2030-04-01", "2030-06-01") == []
+    assert client.calls == [
+        ("get_scheduled_workouts", (2030, 4)),
+        ("get_scheduled_workouts", (2030, 5)),
+        ("get_scheduled_workouts", (2030, 6)),
+    ]
 
 
 def test_provider_returns_empty_results_gracefully() -> None:
@@ -1182,6 +1192,9 @@ def test_workout_detail_returns_compact_steps_and_maps_not_found() -> None:
     assert "owner" not in repr(detail).casefold()
     assert "url" not in repr(detail).casefold()
     assert client.calls == [("get_workout_by_id", ("8100000099",))]
+
+    int_detail = provider(client).workout_detail(8100000099)
+    assert int_detail["workout_id"] == "8100000099"
 
     missing = SyntheticClient(error=GarminConnectNotFoundError("private missing"))
     with pytest.raises(WorkoutNotFoundError, match="workout was not found"):

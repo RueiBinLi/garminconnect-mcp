@@ -49,7 +49,58 @@ def test_normalize_activity_preserves_compact_running_fields(
         "maximum_heart_rate_bpm": 171.0,
         "average_cadence_spm": 176.0,
         "elevation_gain_m": 215.5,
+        "calories_kcal": None,
+        "aerobic_training_effect": None,
+        "anaerobic_training_effect": None,
+        "activity_training_load": None,
+        "training_effect_label": None,
+        "average_power_w": None,
+        "normalized_power_w": None,
+        "vo2_max": None,
     }
+
+
+def test_normalize_activity_reads_training_load_power_calories_and_vo2_max() -> None:
+    list_item = normalize_activity(
+        {
+            "activityId": 9000000008,
+            "activityType": {"typeKey": "running"},
+            "calories": 512,
+            "aerobicTrainingEffect": 3.4,
+            "anaerobicTrainingEffect": 0.8,
+            "activityTrainingLoad": 98.5,
+            "trainingEffectLabel": "AEROBIC_BASE",
+            "avgPower": 265,
+            "normPower": 272,
+            "vO2MaxValue": 52.0,
+        }
+    )
+    assert list_item["calories_kcal"] == 512.0
+    assert list_item["aerobic_training_effect"] == 3.4
+    assert list_item["anaerobic_training_effect"] == 0.8
+    assert list_item["activity_training_load"] == 98.5
+    assert list_item["training_effect_label"] == "AEROBIC_BASE"
+    assert list_item["average_power_w"] == 265.0
+    assert list_item["normalized_power_w"] == 272.0
+    assert list_item["vo2_max"] == 52.0
+
+    detail_item = normalize_activity(
+        {
+            "activityId": 9000000009,
+            "summaryDTO": {
+                "calories": 640,
+                "trainingEffect": 4.1,
+                "anaerobicTrainingEffect": 1.2,
+                "averagePower": 280,
+                "normalizedPower": 290,
+            },
+        }
+    )
+    assert detail_item["calories_kcal"] == 640.0
+    assert detail_item["aerobic_training_effect"] == 4.1
+    assert detail_item["anaerobic_training_effect"] == 1.2
+    assert detail_item["average_power_w"] == 280.0
+    assert detail_item["normalized_power_w"] == 290.0
 
 
 def test_normalize_activity_reads_summary_detail_envelope() -> None:

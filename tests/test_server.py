@@ -83,6 +83,17 @@ class FakeClient:
         self.calls.append(("get_stress_data", (cdate,), {}))
         return {"calendarDate": cdate, "avgStressLevel": 1}
 
+    def get_training_readiness(self, cdate: str) -> list[dict[str, object]]:
+        self.calls.append(("get_training_readiness", (cdate,), {}))
+        return [{"calendarDate": cdate, "score": 80, "level": "HIGH"}]
+
+    def get_training_status(self, cdate: str) -> dict[str, object]:
+        self.calls.append(("get_training_status", (cdate,), {}))
+        return {
+            "mostRecentVO2Max": {"generic": {"vo2MaxPreciseValue": 52.0}},
+            "mostRecentTrainingStatus": None,
+        }
+
     def get_heart_rate_zones(self) -> list[dict[str, object]]:
         self.calls.append(("get_heart_rate_zones", (), {}))
         return [
@@ -458,14 +469,17 @@ def test_new_activity_tools_return_compact_provider_results(
 @pytest.mark.parametrize(
     ("tool_name", "arguments"),
     [
-        ("garmin_activity_splits", {"activity_id": 987}),
+        ("garmin_activity", {"activity_id": True}),
+        ("garmin_activity", {"activity_id": "987", "unknown": True}),
+        ("garmin_activity_splits", {"activity_id": True}),
+        ("garmin_activity_splits", {"activity_id": 987.5}),
         ("garmin_activity_splits", {"activity_id": "987", "mode": 1}),
         ("garmin_activity_splits", {"activity_id": "987", "unknown": True}),
-        ("garmin_activity_aerobic_drift", {"activity_id": 987}),
+        ("garmin_activity_aerobic_drift", {"activity_id": True}),
         ("garmin_activity_aerobic_drift", {"activity_id": "987", "unknown": True}),
-        ("garmin_activity_temperature", {"activity_id": 987}),
+        ("garmin_activity_temperature", {"activity_id": False}),
         ("garmin_activity_temperature", {"activity_id": "987", "unknown": True}),
-        ("garmin_activity_weather", {"activity_id": 987}),
+        ("garmin_activity_weather", {"activity_id": True}),
         ("garmin_activity_weather", {"activity_id": "987", "unknown": True}),
     ],
 )
@@ -489,6 +503,23 @@ def test_new_activity_tools_reject_invalid_mcp_arguments_before_provider(
     with pytest.raises(ToolError):
         anyio.run(call_tool)
     assert calls == 0
+
+
+def test_read_only_id_tools_accept_positive_integers_through_mcp(
+    fake_client: FakeClient,
+) -> None:
+    async def call_both() -> tuple[Any, Any]:
+        _, activity = await server.mcp.call_tool(
+            "garmin_activity", {"activity_id": 987}
+        )
+        _, detail = await server.mcp.call_tool(
+            "garmin_workout_detail", {"workout_id": 456}
+        )
+        return activity, detail
+
+    activity, detail = anyio.run(call_both)
+    assert activity["activity_id"] == "987"
+    assert detail["workout_id"] == "456"
 
 
 def test_hrv_range_returns_bounded_normalized_envelope(
@@ -595,13 +626,21 @@ def test_week_comparison_rejects_invalid_week_starts_before_garmin(
     assert fake_client.calls == []
 
 
-@pytest.mark.parametrize("limit", [0, 5, True])
+@pytest.mark.parametrize("limit", [0, 9, True])
 def test_recent_long_run_comparison_rejects_invalid_limit_before_garmin(
     fake_client: FakeClient, limit: int
 ) -> None:
     with pytest.raises(InvalidActivityRequestError, match="limit"):
         server.garmin_compare_recent_long_runs("2030-05-12", limit)
     assert fake_client.calls == []
+
+
+def test_recent_long_run_comparison_allows_up_to_8_weeks(
+    fake_client: FakeClient,
+) -> None:
+    result = server.garmin_compare_recent_long_runs("2030-05-12", limit=8)
+    assert result["requested_preceding_limit"] == 8
+    assert result["start_date"] == "2030-03-11"
 
 
 def test_recent_long_run_comparison_rejects_date_underflow_before_garmin(
@@ -1891,7 +1930,7 @@ def test_mcp_workout_detail_reschedule_and_delete_workflows(
             "garmin_recovery_summary",
             {"start_date": "2026-05-01", "end_date": "2026-05-02", "extra": 1},
         ),
-        ("garmin_workout_detail", {"workout_id": 456}),
+        ("garmin_workout_detail", {"workout_id": True}),
         ("garmin_workout_detail", {"workout_id": "456", "extra": True}),
         (
             "garmin_reschedule_existing_workout",
@@ -1958,8 +1997,26 @@ def test_unsafe_legacy_write_tools_and_duplicate_ping_are_not_registered_on_mcp(
     for expected in {
         "garmin_connection_status",
         "garmin_recovery_summary",
+        "garmin_training_readiness",
+        "garmin_training_status",
         "garmin_workout_detail",
         "garmin_reschedule_existing_workout",
         "garmin_delete_workout",
     }:
         assert expected in names
+
+
+def test_training_readiness_and_status_tools_return_normalized_results(
+    monkeypatch: pytest.MonkeyPatch, fake_client: FakeClient
+) -> None:
+    monkeypatch.setattr(server, "date", FakeDate)
+
+    readiness = server.garmin_training_readiness()
+    status = server.garmin_training_status("2026-05-20")
+
+    assert readiness["date"] == "2026-05-21"
+    assert readiness["available"] is True
+    assert readiness["score"] == 80.0
+    assert status["date"] == "2026-05-20"
+    assert status["available"] is True
+    assert status["running_vo2_max"] == 52.0

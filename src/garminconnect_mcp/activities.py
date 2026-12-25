@@ -20,6 +20,14 @@ class NormalizedActivity(TypedDict):
     maximum_heart_rate_bpm: float | None
     average_cadence_spm: float | None
     elevation_gain_m: float | None
+    calories_kcal: float | None
+    aerobic_training_effect: float | None
+    anaerobic_training_effect: float | None
+    activity_training_load: float | None
+    training_effect_label: str | None
+    average_power_w: float | None
+    normalized_power_w: float | None
+    vo2_max: float | None
 
 
 class ActivitySplit(TypedDict):
@@ -36,6 +44,14 @@ class ActivitySplit(TypedDict):
     maximum_heart_rate_bpm: float | None
     average_cadence_spm: float | None
     elevation_gain_m: float | None
+    calories_kcal: float | None
+    aerobic_training_effect: float | None
+    anaerobic_training_effect: float | None
+    activity_training_load: float | None
+    training_effect_label: str | None
+    average_power_w: float | None
+    normalized_power_w: float | None
+    vo2_max: float | None
     elevation_loss_m: float | None
     intensity_type: str | None
 
@@ -180,6 +196,22 @@ def normalize_activity(raw: Any) -> NormalizedActivity:
         "elevation_gain_m": _number(
             _from_layers(layers, ("elevationGain", "gainElevation"))
         ),
+        "calories_kcal": _number(_from_layers(layers, ("calories",))),
+        "aerobic_training_effect": _number(
+            _from_layers(layers, ("aerobicTrainingEffect", "trainingEffect"))
+        ),
+        "anaerobic_training_effect": _number(
+            _from_layers(layers, ("anaerobicTrainingEffect",))
+        ),
+        "activity_training_load": _number(
+            _from_layers(layers, ("activityTrainingLoad",))
+        ),
+        "training_effect_label": _text(_from_layers(layers, ("trainingEffectLabel",))),
+        "average_power_w": _number(_from_layers(layers, ("avgPower", "averagePower"))),
+        "normalized_power_w": _number(
+            _from_layers(layers, ("normPower", "normalizedPower"))
+        ),
+        "vo2_max": _number(_from_layers(layers, ("vO2MaxValue",))),
     }
 
 

@@ -206,11 +206,27 @@ def test_activity_weather_returns_only_normalized_station_observation() -> None:
 
     result = provider(client).activity_weather("9000000020")
 
-    assert result["temperature"] == 24.0
+    assert result["temperature_f"] == 24.0
+    assert result["temperature_c"] == -4.4
+    assert result["temperature_units_verified"] is True
+    assert result["wind_units_verified"] is False
     assert result["weather_station_present"] is True
     assert result["weather_station_timezone"] == "Asia/Example"
     assert "weather_station_name" not in result
     assert client.calls == [("get_activity_weather", ("9000000020",), {})]
+
+
+def test_activity_read_methods_accept_positive_integer_ids() -> None:
+    client = SyntheticClient(
+        response={"activityId": 9000000025, "activityType": {"typeKey": "running"}}
+    )
+    result = provider(client).activity(9000000025)  # type: ignore[arg-type]
+    assert result["activity_id"] == "9000000025"
+    assert client.calls == [("get_activity", ("9000000025",), {})]
+
+    for invalid in (True, False, 0, -5):
+        with pytest.raises(InvalidActivityRequestError):
+            provider(client).activity(invalid)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("mode", ["kilometers", "mile", "LAPS", ""])
@@ -361,7 +377,7 @@ def test_running_activities_by_date_uses_bounded_filtered_endpoint() -> None:
         ("2030-4-01", "2030-04-02"),
         ("2030-02-30", "2030-04-02"),
         ("2030-04-02", "2030-04-01"),
-        ("2030-04-01", "2030-05-13"),
+        ("2030-04-01", "2030-07-30"),
     ],
 )
 def test_running_activities_by_date_rejects_invalid_ranges(
@@ -373,6 +389,12 @@ def test_running_activities_by_date_rejects_invalid_ranges(
         provider(client).running_activities_by_date(start_date, end_date)
 
     assert client.calls == []
+
+
+def test_running_activities_by_date_allows_up_to_120_days() -> None:
+    client = SyntheticClient(response=[])
+    assert provider(client).running_activities_by_date("2030-04-01", "2030-07-29") == []
+    assert len(client.calls) == 1
 
 
 def test_aerobic_drift_uses_bounded_details_and_read_only_evidence() -> None:

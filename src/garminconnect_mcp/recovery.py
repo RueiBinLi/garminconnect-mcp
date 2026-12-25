@@ -82,6 +82,44 @@ class NormalizedStress(TypedDict):
     maximum_stress_native: float | None
 
 
+class NormalizedTrainingReadiness(TypedDict):
+    date: str
+    available: bool
+    timestamp_utc: str | None
+    score: float | None
+    level: str | None
+    recovery_time_min: float | None
+    recovery_time_change_phrase: str | None
+    sleep_score: float | None
+    sleep_score_factor_pct: float | None
+    recovery_time_factor_pct: float | None
+    hrv_factor_pct: float | None
+    acwr_factor_pct: float | None
+    stress_history_factor_pct: float | None
+    input_context: str | None
+
+
+class NormalizedTrainingStatus(TypedDict):
+    date: str
+    available: bool
+    training_status_code: int | None
+    training_status_feedback: str | None
+    load_level_trend: str | None
+    weekly_training_load: float | None
+    acute_training_load: float | None
+    chronic_training_load: float | None
+    acwr_ratio: float | None
+    acwr_status: str | None
+    optimal_load_min: float | None
+    optimal_load_max: float | None
+    load_balance_feedback: str | None
+    monthly_load_aerobic_low: float | None
+    monthly_load_aerobic_high: float | None
+    monthly_load_anaerobic: float | None
+    running_vo2_max: float | None
+    cycling_vo2_max: float | None
+
+
 class NormalizedDailyRecovery(TypedDict):
     date: str
     resting_heart_rate_bpm: float | None
@@ -518,3 +556,190 @@ def normalize_stress(raw: Any, requested_date: str) -> NormalizedStress:
         "average_stress_native": _number(data.get("avgStressLevel")),
         "maximum_stress_native": _number(data.get("maxStressLevel")),
     }
+
+
+def _select_device_map_entry(mapping: Any) -> dict[str, Any]:
+    if not isinstance(mapping, dict) or not mapping:
+        return {}
+    entries = [value for value in mapping.values() if isinstance(value, dict)]
+    if not entries:
+        return {}
+    primary = next(
+        (entry for entry in entries if entry.get("primaryTrainingDevice") is True),
+        None,
+    )
+    if primary is not None:
+        return primary
+    return max(
+        entries,
+        key=lambda item: (
+            str(item.get("calendarDate") or ""),
+            _number(item.get("timestamp")) or -1.0,
+        ),
+    )
+
+
+def normalize_training_readiness(
+    raw: Any, requested_date: str
+) -> NormalizedTrainingReadiness:
+    """Normalize Garmin Training Readiness snapshots without device/profile IDs."""
+    requested_date = validate_date(requested_date)
+    if raw is None or raw == [] or raw == {}:
+        entry: dict[str, Any] = {}
+    elif isinstance(raw, dict):
+        entry = raw
+    elif isinstance(raw, list):
+        if any(not isinstance(item, dict) for item in raw):
+            raise MalformedRecoveryResponseError(
+                "Garmin returned a malformed training-readiness entry"
+            )
+        entry = max(
+            raw,
+            key=lambda item: (
+                str(item.get("timestamp") or ""),
+                str(item.get("timestampLocal") or ""),
+            ),
+        )
+    else:
+        raise MalformedRecoveryResponseError(
+            "Garmin returned a malformed training-readiness response"
+        )
+
+    if entry and not {
+        "calendarDate",
+        "score",
+        "level",
+        "recoveryTime",
+        "timestamp",
+    }.intersection(entry):
+        raise MalformedRecoveryResponseError(
+            "Garmin returned an unrecognized training-readiness response"
+        )
+
+    score = _number(entry.get("score"))
+    level = _text(entry.get("level"))
+    recovery_time_min = _number(entry.get("recoveryTime"))
+    available = any(value is not None for value in (score, level, recovery_time_min))
+    return {
+        "date": requested_date,
+        "available": available,
+        "timestamp_utc": _timestamp_utc(entry.get("timestamp")),
+        "score": score,
+        "level": level,
+        "recovery_time_min": recovery_time_min,
+        "recovery_time_change_phrase": _text(entry.get("recoveryTimeChangePhrase")),
+        "sleep_score": _number(entry.get("sleepScore")),
+        "sleep_score_factor_pct": _number(entry.get("sleepScoreFactorPercent")),
+        "recovery_time_factor_pct": _number(entry.get("recoveryTimeFactorPercent")),
+        "hrv_factor_pct": _number(entry.get("hrvFactorPercent")),
+        "acwr_factor_pct": _number(entry.get("acwrFactorPercent")),
+        "stress_history_factor_pct": _number(entry.get("stressHistoryFactorPercent")),
+        "input_context": _text(entry.get("inputContext")),
+    }
+
+
+def _extract_vo2_max(container: Any) -> float | None:
+    if not isinstance(container, dict):
+        return None
+    precise = _number(container.get("vo2MaxPreciseValue"))
+    if precise is not None:
+        return precise
+    return _number(container.get("vo2MaxValue"))
+
+
+def normalize_training_status(
+    raw: Any, requested_date: str
+) -> NormalizedTrainingStatus:
+    """Normalize Garmin Training Status, load balance, and VO2 max compactly."""
+    requested_date = validate_date(requested_date)
+    data = _object_or_missing(raw, operation="training-status")
+    if data is not None and not {
+        "mostRecentTrainingStatus",
+        "mostRecentVO2Max",
+        "mostRecentTrainingLoadBalance",
+        "heatAltitudeAcclimationDTO",
+    }.intersection(data):
+        raise MalformedRecoveryResponseError(
+            "Garmin returned an unrecognized training-status response"
+        )
+    data = data or {}
+
+    status_wrapper = data.get("mostRecentTrainingStatus")
+    status_map = (
+        status_wrapper.get("latestTrainingStatusData")
+        if isinstance(status_wrapper, dict)
+        else None
+    )
+    status_entry = _select_device_map_entry(status_map)
+    acute_dto = status_entry.get("acuteTrainingLoadDTO")
+    if not isinstance(acute_dto, dict):
+        acute_dto = {}
+
+    balance_wrapper = data.get("mostRecentTrainingLoadBalance")
+    balance_map = (
+        balance_wrapper.get("metricsTrainingLoadBalanceDTOMap")
+        if isinstance(balance_wrapper, dict)
+        else None
+    )
+    balance_entry = _select_device_map_entry(balance_map)
+
+    vo2_wrapper = data.get("mostRecentVO2Max")
+    running_vo2 = (
+        _extract_vo2_max(vo2_wrapper.get("generic"))
+        if isinstance(vo2_wrapper, dict)
+        else None
+    )
+    cycling_vo2 = (
+        _extract_vo2_max(vo2_wrapper.get("cycling"))
+        if isinstance(vo2_wrapper, dict)
+        else None
+    )
+
+    result: NormalizedTrainingStatus = {
+        "date": requested_date,
+        "available": False,
+        "training_status_code": _integer(status_entry.get("trainingStatus")),
+        "training_status_feedback": _text(
+            status_entry.get("trainingStatusFeedbackPhrase")
+        ),
+        "load_level_trend": _text(status_entry.get("loadLevelTrend")),
+        "weekly_training_load": _number(status_entry.get("weeklyTrainingLoad")),
+        "acute_training_load": _number(
+            acute_dto.get("dailyTrainingLoadAcute")
+            if acute_dto.get("dailyTrainingLoadAcute") is not None
+            else acute_dto.get("acuteLoad")
+        ),
+        "chronic_training_load": _number(acute_dto.get("dailyTrainingLoadChronic")),
+        "acwr_ratio": _number(acute_dto.get("dailyAcuteChronicWorkloadRatio")),
+        "acwr_status": _text(acute_dto.get("acwrStatus")),
+        "optimal_load_min": _number(
+            acute_dto.get("minTrainingLoadChronic")
+            if acute_dto.get("minTrainingLoadChronic") is not None
+            else acute_dto.get("optimalAcuteLoadMin")
+            if acute_dto.get("optimalAcuteLoadMin") is not None
+            else status_entry.get("loadTunnelMin")
+        ),
+        "optimal_load_max": _number(
+            acute_dto.get("maxTrainingLoadChronic")
+            if acute_dto.get("maxTrainingLoadChronic") is not None
+            else acute_dto.get("optimalAcuteLoadMax")
+            if acute_dto.get("optimalAcuteLoadMax") is not None
+            else status_entry.get("loadTunnelMax")
+        ),
+        "load_balance_feedback": _text(
+            balance_entry.get("trainingBalanceFeedbackPhrase")
+        ),
+        "monthly_load_aerobic_low": _number(balance_entry.get("monthlyLoadAerobicLow")),
+        "monthly_load_aerobic_high": _number(
+            balance_entry.get("monthlyLoadAerobicHigh")
+        ),
+        "monthly_load_anaerobic": _number(balance_entry.get("monthlyLoadAnaerobic")),
+        "running_vo2_max": running_vo2,
+        "cycling_vo2_max": cycling_vo2,
+    }
+    result["available"] = any(
+        value is not None
+        for key, value in result.items()
+        if key not in {"date", "available"}
+    )
+    return result

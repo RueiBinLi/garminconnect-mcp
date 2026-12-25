@@ -11,6 +11,8 @@ from garminconnect_mcp.recovery import (
     normalize_hrv_range,
     normalize_sleep,
     normalize_stress,
+    normalize_training_readiness,
+    normalize_training_status,
     validate_date,
 )
 
@@ -228,3 +230,117 @@ def test_malformed_hrv_range_is_rejected() -> None:
         normalize_hrv_range({"hrvSummaries": {"not": "a list"}})
     with pytest.raises(MalformedRecoveryResponseError):
         normalize_hrv_range({"unexpected": []})
+
+
+def test_training_readiness_selects_latest_snapshot_and_handles_unavailable() -> None:
+    result = normalize_training_readiness(
+        [
+            {
+                "userProfilePK": 999,
+                "deviceId": 888,
+                "calendarDate": "2030-04-12",
+                "timestamp": "2030-04-12T06:00:00Z",
+                "score": 71,
+                "level": "MODERATE",
+                "recoveryTime": 240,
+            },
+            {
+                "userProfilePK": 999,
+                "deviceId": 888,
+                "calendarDate": "2030-04-12",
+                "timestamp": "2030-04-12T08:00:00Z",
+                "score": 82,
+                "level": "HIGH",
+                "recoveryTime": 0,
+                "recoveryTimeChangePhrase": "REACHED_ZERO",
+                "sleepScore": 85,
+                "sleepScoreFactorPercent": 90,
+                "recoveryTimeFactorPercent": 100,
+                "hrvFactorPercent": 80,
+                "acwrFactorPercent": 75,
+                "stressHistoryFactorPercent": 88,
+                "inputContext": "AFTER_WAKEUP_RESET",
+            },
+        ],
+        "2030-04-12",
+    )
+    assert result["available"] is True
+    assert result["score"] == 82.0
+    assert result["level"] == "HIGH"
+    assert result["recovery_time_min"] == 0.0
+    assert result["recovery_time_change_phrase"] == "REACHED_ZERO"
+    assert result["hrv_factor_pct"] == 80.0
+    assert "device" not in repr(result).casefold()
+    assert "profile" not in repr(result).casefold()
+
+    empty = normalize_training_readiness([], "2030-04-12")
+    assert empty["available"] is False
+    assert empty["score"] is None
+
+
+def test_training_status_normalizes_load_balance_and_vo2_max_without_ids() -> None:
+    result = normalize_training_status(
+        {
+            "userId": 123456,
+            "mostRecentTrainingStatus": {
+                "latestTrainingStatusData": {
+                    "987654": {
+                        "primaryTrainingDevice": True,
+                        "calendarDate": "2030-04-12",
+                        "trainingStatus": 7,
+                        "trainingStatusFeedbackPhrase": "PRODUCTIVE_1",
+                        "loadLevelTrend": "STABLE",
+                        "weeklyTrainingLoad": 420.0,
+                        "acuteTrainingLoadDTO": {
+                            "dailyTrainingLoadAcute": 510.0,
+                            "dailyTrainingLoadChronic": 480.0,
+                            "dailyAcuteChronicWorkloadRatio": 1.06,
+                            "acwrStatus": "OPTIMAL",
+                            "minTrainingLoadChronic": 380.0,
+                            "maxTrainingLoadChronic": 620.0,
+                        },
+                    }
+                }
+            },
+            "mostRecentTrainingLoadBalance": {
+                "metricsTrainingLoadBalanceDTOMap": {
+                    "987654": {
+                        "primaryTrainingDevice": True,
+                        "monthlyLoadAerobicLow": 320.0,
+                        "monthlyLoadAerobicHigh": 450.0,
+                        "monthlyLoadAnaerobic": 95.0,
+                        "trainingBalanceFeedbackPhrase": "BALANCED",
+                    }
+                }
+            },
+            "mostRecentVO2Max": {
+                "generic": {"vo2MaxPreciseValue": 52.4},
+                "cycling": {"vo2MaxValue": 50.0},
+            },
+        },
+        "2030-04-12",
+    )
+    assert result["available"] is True
+    assert result["training_status_code"] == 7
+    assert result["training_status_feedback"] == "PRODUCTIVE_1"
+    assert result["acute_training_load"] == 510.0
+    assert result["chronic_training_load"] == 480.0
+    assert result["acwr_ratio"] == 1.06
+    assert result["load_balance_feedback"] == "BALANCED"
+    assert result["running_vo2_max"] == 52.4
+    assert result["cycling_vo2_max"] == 50.0
+    assert "987654" not in repr(result)
+    assert "123456" not in repr(result)
+
+    unavailable = normalize_training_status(
+        {
+            "userId": 123456,
+            "mostRecentTrainingStatus": None,
+            "mostRecentTrainingLoadBalance": None,
+            "mostRecentVO2Max": None,
+            "heatAltitudeAcclimationDTO": None,
+        },
+        "2030-04-12",
+    )
+    assert unavailable["available"] is False
+    assert unavailable["running_vo2_max"] is None

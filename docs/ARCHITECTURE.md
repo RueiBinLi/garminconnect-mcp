@@ -721,7 +721,7 @@ Saved-token Garmin client
 Neither configuration contains Garmin credentials, tokens, MFA values, or a
 repository-local token path. The untracked host configuration stores the
 absolute executable path and `serve` argument; authentication keeps using the
-external default token directory. All 36 active MCP tools remain discoverable:
+external default token directory. All 38 active MCP tools remain discoverable:
 the project policy keeps `default_tools_approval_mode = "prompt"` so raw
 `garmin_profile` and every Garmin write/delete tool require confirmation, while
 normalized read-only and offline preview tools use `approval_mode = "auto"`.
@@ -807,7 +807,7 @@ deliberate MCP 2.x migration remains a possible later change.
 
 ## Existing MCP tools
 
-The server exposes 36 tools (legacy unguarded write helpers and the duplicate
+The server exposes 38 tools (legacy unguarded write helpers and the duplicate
 `garmin_ping` alias remain as Python functions for compatibility but are not
 registered on the MCP tool surface).
 
@@ -820,23 +820,25 @@ registered on the MCP tool surface).
 | `garmin_heart_rate` | Read, normalized/private | Returns resting and daily summaries in bpm without sample arrays | Milestone 4 complete |
 | `garmin_sleep` | Read, normalized/private | Returns UTC times, second-based durations, and Garmin score/status | Milestone 4 complete |
 | `garmin_hrv` | Read, normalized/private | Returns one nightly summary in milliseconds | Milestone 4 complete |
-| `garmin_hrv_range` | Read, normalized/private | Returns up to 14 inclusive days of HRV summaries | Milestone 4 complete |
+| `garmin_hrv_range` | Read, normalized/private | Returns up to 31 inclusive days of HRV summaries | Milestone 4 + UX cap expansion |
 | `garmin_body_battery` | Read, normalized/private | Returns compact Garmin-native daily summary values | Milestone 4 complete |
 | `garmin_stress` | Read, normalized/private | Returns compact Garmin-native daily summary values | Milestone 4 complete |
+| `garmin_training_readiness` | Read, normalized/private | Returns compact score, level, recovery time in minutes, and factor percentages without device/profile IDs | FR-05 training readiness |
+| `garmin_training_status` | Read, normalized/private | Returns compact training status, acute/chronic load, ACWR, load balance, and running/cycling VO2 max without user/device IDs | Training status & VO2 max |
 | `garmin_running_heart_rate_zones` | Read, normalized/private | Returns configured running/default HR zones in bpm | Milestone 11 complete |
-| `garmin_recent_activities` | Read, normalized/private | Returns bounded, optionally running-only activity summaries with explicit units and null unavailable fields | Milestone 3 scope implemented and manually verified |
-| `garmin_activity` | Read, normalized/private | Returns the same stable schema for one numeric activity ID | Milestone 3 scope implemented and manually verified |
-| `garmin_activity_temperature` | Read, normalized/private | Returns arithmetic mean/minimum/maximum Celsius device-recorded temperature without the sample series | Implemented; manual verification pending |
-| `garmin_activity_weather` | Read, normalized/private | Returns a compact historical weather-station observation with unverified temperature/wind units and no coordinates or station name | Implemented; manual verification pending |
+| `garmin_recent_activities` | Read, normalized/private | Returns bounded, optionally running-only activity summaries with explicit units, calories, power, training effect/load, VO2 max, and null unavailable fields | Milestone 3 + enriched metrics |
+| `garmin_activity` | Read, normalized/private | Returns the same stable schema for one positive numeric activity ID (string or integer) | Milestone 3 + enriched metrics |
+| `garmin_activity_temperature` | Read, normalized/private | Returns arithmetic mean/minimum/maximum Celsius device-recorded temperature without the sample series | Implemented |
+| `garmin_activity_weather` | Read, normalized/private | Returns historical weather-station observation with verified Celsius/Fahrenheit temperatures (`temperature_units_verified=true`) and unit-neutral wind (`wind_units_verified=false`) without coordinates or station name | Implemented; temperature units verified |
 | `garmin_activity_splits` | Read, normalized/private | Returns compact normalized recorded laps | Implemented and manually verified |
 | `garmin_activity_aerobic_drift` | Read, normalized/private | Returns local factual equal-distance-half speed/HR decoupling | Implemented and manually verified |
-| `garmin_running_activities_by_date` | Read, normalized/private | Returns running activities for an inclusive range of at most 42 days | Milestone 5 complete |
-| `garmin_weekly_running_summary` | Read, aggregate/private | Returns weekly meter/second/count facts, coverage, and longest runs | Milestone 5 complete |
+| `garmin_running_activities_by_date` | Read, normalized/private | Returns running activities for an inclusive range of at most 120 days | Milestone 5 + UX cap expansion |
+| `garmin_weekly_running_summary` | Read, aggregate/private | Returns weekly meter/second/count facts, coverage, and longest runs for up to 120 days | Milestone 5 + UX cap expansion |
 | `garmin_compare_running_weeks` | Read, aggregate/private | Compares adjacent Monday-Sunday weeks with absolute deltas and coverage | Milestone 5 complete |
-| `garmin_compare_recent_long_runs` | Read, aggregate/private | Compares weekly greatest-distance candidates across at most five weeks | Milestone 5 complete |
+| `garmin_compare_recent_long_runs` | Read, aggregate/private | Compares weekly greatest-distance candidates across up to nine weeks (`limit` 1-8) | Milestone 5 + UX cap expansion |
 | `garmin_workouts` | Read, normalized/private | Returns one bounded page with Garmin running-only filtering, a defensive normalized check, and explicit units/nulls | Milestone 6 complete |
 | `garmin_workout_detail` | Read, normalized/private | Returns one saved workout template with normalized structured steps in explicit units | Workout detail inspection |
-| `garmin_scheduled_workouts` | Read, normalized/private | Returns scheduled workouts for an inclusive range of at most 31 calendar days | Milestone 6 complete |
+| `garmin_scheduled_workouts` | Read, normalized/private | Returns scheduled workouts for an inclusive range of at most 62 calendar days | Milestone 6 + UX cap expansion |
 | `garmin_preview_running_workout` | Offline pre-write | Strictly validates, expands, and aggregates a running-workout definition without a Garmin client or full serialized payload | Milestone 7 complete |
 | `garmin_create_running_workout` | Confirmation-gated write | Validates first; false/omitted confirmation makes no client call, while true uploads exactly one serializer-produced running workout and never schedules it | Milestone 8 complete and manually verified |
 | `garmin_preview_workout_schedule` | Offline pre-write | Strictly validates one existing workout ID and one date without constructing a client | Milestone 9 complete |

@@ -53,3 +53,26 @@ def test_codex_garmin_mcp_config_is_safe_and_project_local() -> None:
     # Raw profile and every write/delete tool must remain on prompt approval.
     assert auto_tools.isdisjoint(EXPECTED_PROMPT_ONLY_TOOLS)
     assert mcp_tools - auto_tools == EXPECTED_PROMPT_ONLY_TOOLS
+
+
+def test_other_client_configs_use_serve_subcommand_and_valid_json() -> None:
+    import json
+
+    for rel_path in (
+        ".mcp.json",
+        ".gemini/settings.json",
+        "docs/claude_desktop_config.json",
+        "docs/gemini_settings.json",
+    ):
+        data = json.loads(Path(rel_path).read_text())
+        garmin = data["mcpServers"]["garmin"]
+        assert garmin["args"] == ["serve"], f"{rel_path} should pass ['serve']"
+
+    project_mcp = json.loads(Path(".mcp.json").read_text())["mcpServers"]["garmin"]
+    assert project_mcp["command"] == ".venv/bin/garminconnect-mcp"
+
+    project_gemini = json.loads(Path(".gemini/settings.json").read_text())[
+        "mcpServers"
+    ]["garmin"]
+    assert project_gemini["command"] == ".venv/bin/garminconnect-mcp"
+    assert "cwd" not in project_gemini

@@ -123,13 +123,15 @@ def test_temperature_summary_rejects_malformed_details(raw: object) -> None:
         normalize_activity_temperature(raw, activity_id="9000000205")
 
 
-def test_weather_observation_normalizes_complete_response_without_unit_claims() -> None:
+def test_weather_observation_converts_fahrenheit_to_celsius_and_strips_private() -> (
+    None
+):
     result = normalize_activity_weather(
         {
             "issueDate": "2030-04-12T06:15:00+08:00",
-            "temp": 24,
-            "apparentTemp": 26,
-            "dewPoint": 20,
+            "temp": 68,
+            "apparentTemp": 77,
+            "dewPoint": 59,
             "relativeHumidity": 78,
             "windSpeed": 9,
             "windGust": 14,
@@ -155,20 +157,24 @@ def test_weather_observation_normalizes_complete_response_without_unit_claims() 
     assert result == {
         "activity_id": "9000000210",
         "observed_at": "2030-04-12T06:15:00+08:00",
-        "temperature": 24.0,
-        "apparent_temperature": 26.0,
-        "dew_point": 20.0,
+        "temperature_c": 20.0,
+        "temperature_f": 68.0,
+        "apparent_temperature_c": 25.0,
+        "apparent_temperature_f": 77.0,
+        "dew_point_c": 15.0,
+        "dew_point_f": 59.0,
         "relative_humidity_pct": 78.0,
         "wind_speed": 9.0,
         "wind_gust": 14.0,
-        "wind_direction": 180.0,
+        "wind_direction_deg": 180.0,
         "wind_direction_compass_point": "S",
         "weather_condition": "Synthetic Partly Cloudy",
         "weather_condition_id": "3",
         "weather_station_present": True,
         "weather_station_timezone": "Asia/Example",
         "source": "garmin_activity_weather_station",
-        "units_verified": False,
+        "temperature_units_verified": True,
+        "wind_units_verified": False,
     }
     assert "weather_station_name" not in result
     assert "latitude" not in result
@@ -195,12 +201,14 @@ def test_weather_observation_normalizes_null_filled_and_missing_responses() -> N
         result = normalize_activity_weather(raw, activity_id="9000000211")
 
         assert result["observed_at"] is None
-        assert result["temperature"] is None
+        assert result["temperature_c"] is None
+        assert result["temperature_f"] is None
         assert result["relative_humidity_pct"] is None
         assert result["weather_condition"] is None
         assert result["weather_condition_id"] is None
         assert result["weather_station_present"] is False
-        assert result["units_verified"] is False
+        assert result["temperature_units_verified"] is True
+        assert result["wind_units_verified"] is False
 
 
 def test_weather_observation_handles_malformed_nested_structures() -> None:
@@ -247,8 +255,11 @@ def test_weather_observation_ignores_unexpected_and_non_finite_numbers() -> None
         activity_id="9000000215",
     )
 
-    assert result["temperature"] is None
-    assert result["apparent_temperature"] is None
-    assert result["dew_point"] is None
+    assert result["temperature_c"] is None
+    assert result["temperature_f"] is None
+    assert result["apparent_temperature_c"] is None
+    assert result["apparent_temperature_f"] is None
+    assert result["dew_point_c"] is None
+    assert result["dew_point_f"] is None
     assert result["relative_humidity_pct"] is None
     assert result["wind_speed"] is None

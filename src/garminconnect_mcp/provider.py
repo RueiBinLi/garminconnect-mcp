@@ -42,6 +42,8 @@ from .recovery import (
     NormalizedHRV,
     NormalizedSleep,
     NormalizedStress,
+    NormalizedTrainingReadiness,
+    NormalizedTrainingStatus,
     combine_daily_recovery,
     normalize_body_battery,
     normalize_body_battery_range,
@@ -51,6 +53,8 @@ from .recovery import (
     normalize_hrv_range,
     normalize_sleep,
     normalize_stress,
+    normalize_training_readiness,
+    normalize_training_status,
     validate_date,
 )
 from .workout_builder import (
@@ -73,11 +77,11 @@ from .workouts import (
 
 MAX_ACTIVITY_PAGE_SIZE = 100
 MAX_TEMPERATURE_CHART_POINTS = 10_000
-MAX_RUNNING_DATE_RANGE_DAYS = 42
-MAX_HRV_RANGE_DAYS = 14
+MAX_RUNNING_DATE_RANGE_DAYS = 120
+MAX_HRV_RANGE_DAYS = 31
 MAX_RECOVERY_SUMMARY_DAYS = 14
 MAX_WORKOUT_PAGE_SIZE = 100
-MAX_SCHEDULED_WORKOUT_RANGE_DAYS = 31
+MAX_SCHEDULED_WORKOUT_RANGE_DAYS = 62
 
 _AUTH_FAILURE_MESSAGE = (
     "Garmin authentication failed; refresh the saved login "
@@ -125,6 +129,10 @@ class GarminClient(Protocol):
     def get_body_battery(self, startdate: str, enddate: str | None = None) -> Any: ...
 
     def get_stress_data(self, cdate: str) -> Any: ...
+
+    def get_training_readiness(self, cdate: str) -> Any: ...
+
+    def get_training_status(self, cdate: str) -> Any: ...
 
     def get_heart_rate_zones(self) -> Any: ...
 
@@ -314,8 +322,20 @@ class GarminActivityProvider:
 
     @staticmethod
     def _activity_id(activity_id: Any) -> str:
-        normalized_id = activity_id.strip() if isinstance(activity_id, str) else ""
-        if not normalized_id.isdecimal() or int(normalized_id) <= 0:
+        if isinstance(activity_id, bool):
+            normalized_id = ""
+        elif isinstance(activity_id, int):
+            normalized_id = str(activity_id) if activity_id > 0 else ""
+        elif isinstance(activity_id, str):
+            normalized_id = activity_id.strip()
+        else:
+            normalized_id = ""
+        if (
+            not normalized_id.isascii()
+            or not normalized_id.isdecimal()
+            or int(normalized_id) <= 0
+            or len(normalized_id) > 20
+        ):
             raise InvalidActivityRequestError(
                 "activity_id must be a positive numeric identifier"
             )
@@ -419,6 +439,20 @@ class GarminRecoveryProvider:
         day = self._date(day)
         raw = self._call("stress", lambda client: client.get_stress_data(day))
         return normalize_stress(raw, day)
+
+    def training_readiness(self, day: str) -> NormalizedTrainingReadiness:
+        day = self._date(day)
+        raw = self._call(
+            "training readiness", lambda client: client.get_training_readiness(day)
+        )
+        return normalize_training_readiness(raw, day)
+
+    def training_status(self, day: str) -> NormalizedTrainingStatus:
+        day = self._date(day)
+        raw = self._call(
+            "training status", lambda client: client.get_training_status(day)
+        )
+        return normalize_training_status(raw, day)
 
     def recovery_summary(self, start_date: str, end_date: str) -> dict[str, Any]:
         """Return compact per-day recovery facts across an inclusive bounded range."""
@@ -920,8 +954,10 @@ class GarminWorkoutProvider:
             ),
         }
 
-    def workout_detail(self, workout_id: str) -> NormalizedWorkoutDetail:
+    def workout_detail(self, workout_id: str | int) -> NormalizedWorkoutDetail:
         """Read one saved workout template and normalize its structured steps."""
+        if not isinstance(workout_id, bool) and isinstance(workout_id, int):
+            workout_id = str(workout_id) if workout_id > 0 else ""
         workout_id = self._identifier(workout_id, name="workout_id")
 
         def read(client: GarminClient) -> Any:

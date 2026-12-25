@@ -23,10 +23,12 @@ authentication or endpoints may occasionally change.
 
 - List recent activities or runs within a date range.
 - Inspect activity distance, duration, pace, heart rate, cadence, elevation,
-  laps, recorded temperature, and associated historical weather.
+  calories, power, training effect/load, VO2 max, laps, recorded temperature,
+  and associated historical weather (with Celsius/Fahrenheit temperatures).
 - Calculate factual aerobic-drift metrics for a run without returning the raw
   sample stream.
-- Read daily statistics, heart rate, sleep, HRV, Body Battery, and stress.
+- Read daily statistics, multi-day recovery summaries, heart rate, sleep, HRV,
+  Body Battery, stress, Training Readiness, and Training Status / VO2 max.
 - Read configured running heart-rate zones.
 - List saved workouts and scheduled workouts.
 
@@ -189,7 +191,7 @@ clearly whether the task must remain read-only.
 > weeks. This is read-only; do not change Garmin Connect.
 
 `garmin_scheduled_workouts(start_date, end_date)` reads past or future scheduled
-workouts for an inclusive range of up to 31 days, including across month/year
+workouts for an inclusive range of up to 62 days, including across month/year
 boundaries. It supports both flat Garmin calendar workout entries and embedded
 workout records. Saved templates without a calendar assignment are not included.
 Only workouts exposed by Garmin's calendar endpoint are visible. Missing
@@ -271,6 +273,8 @@ Recovery and physiology:
 - `garmin_hrv_range`
 - `garmin_body_battery`
 - `garmin_stress`
+- `garmin_training_readiness`
+- `garmin_training_status`
 - `garmin_running_heart_rate_zones`
 
 Activities and analysis:

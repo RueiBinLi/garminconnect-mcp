@@ -45,6 +45,7 @@ from .workout_builder import (
 
 mcp = FastMCP("Garmin Connect")
 _weekly_approval_store = ApprovalStore()
+PositiveIdentifier = StrictStr | StrictInt
 
 
 def _forbid_unknown_tool_arguments(tool_name: str) -> None:
@@ -310,7 +311,7 @@ def garmin_hrv(day: str | None = None) -> dict[str, Any]:
 
 @mcp.tool()
 def garmin_hrv_range(start_date: str, end_date: str) -> dict[str, Any]:
-    """Get normalized HRV summaries for an inclusive range of up to 14 days.
+    """Get normalized HRV summaries for an inclusive range of up to 31 days.
 
     Dates must use YYYY-MM-DD. Values use milliseconds, missing days are
     omitted by Garmin, unavailable fields are null, and this tool is read-only.
@@ -342,6 +343,30 @@ def garmin_stress(day: str | None = None) -> dict[str, Any]:
     data are discarded, unavailable fields are null, and this tool is read-only.
     """
     return _recovery_provider().stress(_day_or_today(day))
+
+
+@mcp.tool()
+def garmin_training_readiness(day: str | None = None) -> dict[str, Any]:
+    """Get normalized Garmin Training Readiness for a YYYY-MM-DD date.
+
+    Returns compact score, level, recovery time in minutes, and factor
+    percentages without device/account IDs. When the watch/account has no
+    readiness reading for that date, available is false and fields are null.
+    This tool is read-only and non-medical.
+    """
+    return _recovery_provider().training_readiness(_day_or_today(day))
+
+
+@mcp.tool()
+def garmin_training_status(day: str | None = None) -> dict[str, Any]:
+    """Get normalized Training Status, load balance, and VO2 max for YYYY-MM-DD.
+
+    Summarizes Garmin's aggregated training status, acute/chronic load, ACWR,
+    monthly aerobic/anaerobic load balance, and running/cycling VO2 max while
+    discarding user and device identifiers. When unavailable on a device,
+    available is false and fields are null. This tool is read-only.
+    """
+    return _recovery_provider().training_status(_day_or_today(day))
 
 
 @mcp.tool()
@@ -379,17 +404,21 @@ def garmin_recent_activities(
 
 
 @mcp.tool()
-def garmin_activity(activity_id: str) -> dict[str, Any]:
+def garmin_activity(activity_id: PositiveIdentifier) -> dict[str, Any]:
     """Get one normalized activity by numeric ID; this tool is read-only.
 
-    Returned measurements use meters, seconds, seconds per kilometer, bpm, and
-    spm. Missing Garmin fields are returned as null.
+    Accepts a positive numeric ID string or integer. Returned measurements use
+    meters, seconds, seconds per kilometer, bpm, spm, kcal, and watts, plus
+    training effect/load and VO2 max when supplied. Missing fields are null.
     """
     return _activity_provider().activity(activity_id)
 
 
+_forbid_unknown_tool_arguments("garmin_activity")
+
+
 @mcp.tool()
-def garmin_activity_temperature(activity_id: StrictStr) -> dict[str, Any]:
+def garmin_activity_temperature(activity_id: PositiveIdentifier) -> dict[str, Any]:
     """Get compact activity/device-recorded temperature statistics in Celsius.
 
     Garmin's descriptor-resolved directAirTemperature samples are summarized
@@ -405,13 +434,14 @@ _forbid_unknown_tool_arguments("garmin_activity_temperature")
 
 
 @mcp.tool()
-def garmin_activity_weather(activity_id: StrictStr) -> dict[str, Any]:
+def garmin_activity_weather(activity_id: PositiveIdentifier) -> dict[str, Any]:
     """Get historical weather-station data associated with a completed activity.
 
     This is not device-recorded activity temperature, current weather, or a
-    forecast. The timestamp preserves Garmin's ISO 8601 offset. Temperature and
-    wind fields intentionally have no unit suffix because this unofficial
-    endpoint's units remain unverified; units_verified is false. Coordinates,
+    forecast. The timestamp preserves Garmin's ISO 8601 offset. Temperatures
+    are returned in both Celsius and Fahrenheit (verified from Garmin's raw
+    Fahrenheit station output; temperature_units_verified is true). Wind speed
+    and gust remain unit-neutral (wind_units_verified is false). Coordinates,
     station name, and raw Garmin payloads are discarded. This tool is read-only.
     """
     return _activity_provider().activity_weather(activity_id)
@@ -422,7 +452,7 @@ _forbid_unknown_tool_arguments("garmin_activity_weather")
 
 @mcp.tool()
 def garmin_activity_splits(
-    activity_id: StrictStr, mode: StrictStr = "laps"
+    activity_id: PositiveIdentifier, mode: StrictStr = "laps"
 ) -> dict[str, Any]:
     """Get compact normalized Garmin-recorded laps for one activity.
 
@@ -439,7 +469,7 @@ _forbid_unknown_tool_arguments("garmin_activity_splits")
 
 
 @mcp.tool()
-def garmin_activity_aerobic_drift(activity_id: StrictStr) -> dict[str, Any]:
+def garmin_activity_aerobic_drift(activity_id: PositiveIdentifier) -> dict[str, Any]:
     """Calculate compact factual aerobic drift metrics for one activity.
 
     Garmin detail samples are processed locally and never returned. Usable
@@ -458,11 +488,11 @@ _forbid_unknown_tool_arguments("garmin_activity_aerobic_drift")
 
 @mcp.tool()
 def garmin_running_activities_by_date(start_date: str, end_date: str) -> dict[str, Any]:
-    """List normalized runs in an inclusive YYYY-MM-DD range of at most 42 days.
+    """List normalized runs in an inclusive YYYY-MM-DD range of at most 120 days.
 
-    Measurements use meters, seconds, seconds per kilometer, bpm, spm, and
-    meters of elevation gain. Missing fields are null. The Garmin endpoint is
-    running-filtered and results are checked again after normalization. Read-only.
+    Measurements use meters, seconds, seconds per kilometer, bpm, spm, kcal,
+    watts, and meters of elevation gain. Missing fields are null. The Garmin
+    endpoint is running-filtered and checked again after normalization. Read-only.
     """
     items = _activity_provider().running_activities_by_date(start_date, end_date)
     return {
@@ -476,7 +506,7 @@ def garmin_running_activities_by_date(start_date: str, end_date: str) -> dict[st
 
 @mcp.tool()
 def garmin_weekly_running_summary(start_date: str, end_date: str) -> dict[str, Any]:
-    """Summarize runs by Monday-Sunday week for an inclusive range up to 42 days.
+    """Summarize runs by Monday-Sunday week for an inclusive range up to 120 days.
 
     Dates require strict YYYY-MM-DD. Totals use distance_m and duration_s;
     counts and coverage show missing measurements. A total is null when every
@@ -526,17 +556,17 @@ def garmin_compare_running_weeks(
 
 @mcp.tool()
 def garmin_compare_recent_long_runs(end_date: str, limit: int = 3) -> dict[str, Any]:
-    """Compare the latest weekly longest run with up to 1-4 preceding candidates.
+    """Compare the latest weekly longest run with up to 1-8 preceding candidates.
 
     The lookback covers the current partial week plus limit preceding calendar
-    weeks and ends on strict YYYY-MM-DD end_date (at most 35 days for limit 4).
+    weeks and ends on strict YYYY-MM-DD end_date (at most 63 days for limit 8).
     A long run is the greatest supplied distance_m in a Monday-Sunday week;
     distance changes use meters and duration changes use seconds. Weeks without
     supplied distance have no candidate, and unavailable duration changes are
     null. This is factual and read-only.
     """
-    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 4:
-        raise InvalidActivityRequestError("limit must be between 1 and 4")
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 8:
+        raise InvalidActivityRequestError("limit must be between 1 and 8")
     try:
         end = date.fromisoformat(end_date)
     except (TypeError, ValueError):
@@ -653,13 +683,13 @@ def garmin_workouts(
 
 
 @mcp.tool()
-def garmin_workout_detail(workout_id: StrictStr) -> dict[str, Any]:
+def garmin_workout_detail(workout_id: PositiveIdentifier) -> dict[str, Any]:
     """Get one saved Garmin workout template with normalized structured steps.
 
-    workout_id must be a positive numeric Garmin identifier. Step durations use
-    seconds or meters, heart-rate targets use bpm, and pace targets use seconds
-    per kilometer. Raw Garmin DTO noise, account metadata, and URLs are
-    discarded. This tool is read-only.
+    workout_id accepts a positive numeric Garmin identifier string or integer.
+    Step durations use seconds or meters, heart-rate targets use bpm, and pace
+    targets use seconds per kilometer. Raw Garmin DTO noise, account metadata,
+    and URLs are discarded. This tool is read-only.
     """
     return _workout_provider().workout_detail(workout_id)
 
@@ -669,7 +699,7 @@ _forbid_unknown_tool_arguments("garmin_workout_detail")
 
 @mcp.tool()
 def garmin_scheduled_workouts(start_date: str, end_date: str) -> dict[str, Any]:
-    """List past or future scheduled workouts in an inclusive range up to 31 days.
+    """List past or future scheduled workouts in an inclusive range up to 62 days.
 
     Dates must be strict YYYY-MM-DD Garmin calendar dates. The provider fetches
     the intersecting Garmin calendar month(s), reads flat and embedded workout

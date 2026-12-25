@@ -22,8 +22,8 @@ This repo includes a project-scoped `.mcp.json`:
   "mcpServers": {
     "garmin": {
       "type": "stdio",
-      "command": "/path/to/garminconnect-mcp/.venv/bin/garminconnect-mcp",
-      "args": []
+      "command": ".venv/bin/garminconnect-mcp",
+      "args": ["serve"]
     }
   }
 }
@@ -43,7 +43,7 @@ use `garmin_profile` as a smoke test because it returns private account data.
 To add the same server globally for Claude Code instead of only this project:
 
 ```bash
-claude mcp add --transport stdio --scope user garmin -- /path/to/garminconnect-mcp/.venv/bin/garminconnect-mcp
+claude mcp add --transport stdio --scope user garmin -- /absolute/path/to/garminconnect-mcp/.venv/bin/garminconnect-mcp serve
 ```
 
 ## Claude Desktop
@@ -54,8 +54,8 @@ Use `docs/claude_desktop_config.json` as the config body:
 {
   "mcpServers": {
     "garmin": {
-      "command": "/path/to/garminconnect-mcp/.venv/bin/garminconnect-mcp",
-      "args": []
+      "command": "/absolute/path/to/garminconnect-mcp/.venv/bin/garminconnect-mcp",
+      "args": ["serve"]
     }
   }
 }
