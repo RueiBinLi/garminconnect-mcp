@@ -57,7 +57,43 @@ def test_normalize_activity_preserves_compact_running_fields(
         "average_power_w": None,
         "normalized_power_w": None,
         "vo2_max": None,
+        "total_sets": None,
+        "active_sets": None,
+        "total_reps": None,
     }
+
+
+def test_normalize_activity_extracts_strength_sets_and_reps() -> None:
+    from garminconnect_mcp.activities import activity_matches_type
+
+    strength = normalize_activity(
+        {
+            "activityId": 9000000010,
+            "activityType": {"typeKey": "strength_training"},
+            "activityName": "Push Day",
+            "duration": 3600,
+            "totalSets": 18,
+            "activeSets": 16,
+            "totalReps": 144,
+        }
+    )
+    assert strength["total_sets"] == 18
+    assert strength["active_sets"] == 16
+    assert strength["total_reps"] == 144
+    assert activity_matches_type(strength, "strength") is True
+    assert activity_matches_type(strength, "strength_training") is True
+    assert activity_matches_type(strength, "fitness_equipment") is True
+    assert activity_matches_type(strength, "running") is False
+
+    detail_strength = normalize_activity(
+        {
+            "activityId": 9000000011,
+            "activityTypeDTO": {"typeKey": "strength_training"},
+            "summaryDTO": {"activeSets": 12, "totalExerciseReps": 96},
+        }
+    )
+    assert detail_strength["active_sets"] == 12
+    assert detail_strength["total_reps"] == 96
 
 
 def test_normalize_activity_reads_training_load_power_calories_and_vo2_max() -> None:

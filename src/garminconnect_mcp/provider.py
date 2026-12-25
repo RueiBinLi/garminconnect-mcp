@@ -17,6 +17,7 @@ from .activities import (
     NormalizedActivitySplits,
     activity_is_running,
     activity_items,
+    activity_matches_type,
     normalize_activity,
     normalize_activity_splits,
     normalized_activity_date,
@@ -36,6 +37,7 @@ from .heart_rate_zones import (
 )
 from .recovery import (
     NormalizedBodyBattery,
+    NormalizedBodyComposition,
     NormalizedDailyRecovery,
     NormalizedDailyStatistics,
     NormalizedHeartRate,
@@ -47,6 +49,7 @@ from .recovery import (
     combine_daily_recovery,
     normalize_body_battery,
     normalize_body_battery_range,
+    normalize_body_composition,
     normalize_daily_statistics,
     normalize_heart_rate,
     normalize_hrv,
@@ -56,6 +59,17 @@ from .recovery import (
     normalize_training_readiness,
     normalize_training_status,
     validate_date,
+)
+from .strength import (
+    ExerciseSetUpdateItem,
+    NormalizedActivityExerciseSets,
+    StrengthDefinitionError,
+    StrengthWorkoutDefinition,
+    aggregate_strength_workout,
+    normalize_activity_exercise_sets,
+    serialize_exercise_sets_update,
+    serialize_strength_workout,
+    validate_exercise_set_updates,
 )
 from .workout_builder import (
     WorkoutDefinition,
@@ -77,11 +91,27 @@ from .workouts import (
 
 MAX_ACTIVITY_PAGE_SIZE = 100
 MAX_TEMPERATURE_CHART_POINTS = 10_000
+MAX_ACTIVITY_DATE_RANGE_DAYS = 120
 MAX_RUNNING_DATE_RANGE_DAYS = 120
+MAX_BODY_COMPOSITION_DAYS = 120
 MAX_HRV_RANGE_DAYS = 31
 MAX_RECOVERY_SUMMARY_DAYS = 14
 MAX_WORKOUT_PAGE_SIZE = 100
 MAX_SCHEDULED_WORKOUT_RANGE_DAYS = 62
+
+_GARMIN_ACTIVITY_TYPE_QUERY_MAP = {
+    "running": "running",
+    "strength": "fitness_equipment",
+    "strength_training": "fitness_equipment",
+    "fitness_equipment": "fitness_equipment",
+    "cycling": "cycling",
+    "swimming": "swimming",
+    "walking": "walking",
+    "hiking": "hiking",
+    "other": "other",
+}
+
+_WRITE_GUARD = RLock()
 
 _AUTH_FAILURE_MESSAGE = (
     "Garmin authentication failed; refresh the saved login "
@@ -103,6 +133,12 @@ class GarminClient(Protocol):
     def get_activity_splits(self, activity_id: str) -> Any: ...
 
     def get_activity_typed_splits(self, activity_id: str) -> Any: ...
+
+    def get_activity_exercise_sets(self, activity_id: str) -> Any: ...
+
+    def set_activity_exercise_sets(
+        self, activity_id: str, payload: dict[str, Any]
+    ) -> Any: ...
 
     def get_activity_details(
         self, activity_id: str, maxchart: int = 2000, maxpoly: int = 4000
@@ -127,6 +163,10 @@ class GarminClient(Protocol):
     def get_hrv_data_range(self, start: str, end: str) -> Any: ...
 
     def get_body_battery(self, startdate: str, enddate: str | None = None) -> Any: ...
+
+    def get_body_composition(
+        self, startdate: str, enddate: str | None = None
+    ) -> Any: ...
 
     def get_stress_data(self, cdate: str) -> Any: ...
 
@@ -167,8 +207,80 @@ class ActivityNotFoundError(ActivityProviderError):
     pass
 
 
+class ActivityUnsupportedError(ActivityProviderError):
+    pass
+
+
+class ActivityUncertainResultError(ActivityProviderError):
+    pass
+
+
 class InvalidActivityRequestError(ActivityProviderError):
     pass
+
+
+def _invoke_single_attempt_write(
+    client: GarminClient,
+    method_name: str,
+    *args: Any,
+    guard: RLock,
+    unsupported_message: str,
+    auth_error_cls: type[Exception],
+    endpoint_error_cls: type[Exception],
+    unsupported_error_cls: type[Exception],
+) -> Any:
+    """Refresh expiring auth before one write, then block HTTP-401 replay.
+
+    Version 0.3.11's public write wrappers call the low-level client once,
+    but ``Client._run_request`` both refreshes expiring tokens before the
+    request and refreshes/replays after HTTP 401. Proactively refreshing
+    first prevents false authentication failures on writes without a
+    preceding read, while replacing ``_refresh_session`` during the write
+    still guarantees at most one HTTP write attempt.
+    """
+    method = getattr(client, method_name, None)
+    if not callable(method):
+        raise unsupported_error_cls(unsupported_message)
+
+    transport = getattr(client, "client", None)
+    refresh = getattr(transport, "_refresh_session", None)
+    if transport is None or not callable(refresh):
+        return method(*args)
+
+    def block_write_replay() -> None:
+        raise GarminConnectAuthenticationError(
+            "Authentication refresh during a Garmin write is not replayed"
+        )
+
+    with guard:
+        try:
+            ensure_session_ready(client)
+        except GarminConnectAuthenticationError as exc:
+            raise auth_error_cls(_AUTH_FAILURE_MESSAGE) from exc
+        except GarminConnectTooManyRequestsError as exc:
+            raise endpoint_error_cls(
+                "Garmin token refresh rate limit was reached before write"
+            ) from exc
+        except Exception as exc:
+            raise endpoint_error_cls(
+                "Garmin token refresh failed before write; no write was attempted"
+            ) from exc
+
+        instance_values = getattr(transport, "__dict__", None)
+        if not isinstance(instance_values, dict):
+            raise unsupported_error_cls(
+                "Installed Garmin client cannot guarantee single-attempt writes"
+            )
+        had_override = "_refresh_session" in instance_values
+        prior_override = instance_values.get("_refresh_session")
+        transport._refresh_session = block_write_replay
+        try:
+            return method(*args)
+        finally:
+            if had_override:
+                transport._refresh_session = prior_override
+            else:
+                del transport._refresh_session
 
 
 class GarminActivityProvider:
@@ -275,6 +387,129 @@ class GarminActivityProvider:
             typed_splits=typed_splits,
         )
 
+    def activities_by_date(
+        self,
+        start_date: str,
+        end_date: str,
+        *,
+        activity_type: str | None = None,
+    ) -> list[NormalizedActivity]:
+        """Return compact activities for an inclusive bounded range."""
+        start_date = self._date(start_date, name="start_date")
+        end_date = self._date(end_date, name="end_date")
+        start = date.fromisoformat(start_date)
+        end = date.fromisoformat(end_date)
+        if start > end:
+            raise InvalidActivityRequestError(
+                "start_date must be on or before end_date"
+            )
+        day_count = (end - start).days + 1
+        if day_count > MAX_ACTIVITY_DATE_RANGE_DAYS:
+            raise InvalidActivityRequestError(
+                "activity ranges must contain at most "
+                f"{MAX_ACTIVITY_DATE_RANGE_DAYS} days"
+            )
+
+        normalized_type: str | None = None
+        garmin_query_type: str | None = None
+        if activity_type is not None:
+            if not isinstance(activity_type, str) or not activity_type.strip():
+                raise InvalidActivityRequestError(
+                    "activity_type must be a non-empty string when provided"
+                )
+            normalized_type = activity_type.strip().casefold()
+            garmin_query_type = _GARMIN_ACTIVITY_TYPE_QUERY_MAP.get(normalized_type)
+
+        raw = self._call(
+            "activities by date",
+            lambda client: client.get_activities_by_date(
+                start_date,
+                end_date,
+                activitytype=garmin_query_type,
+                sortorder="asc",
+            ),
+        )
+        normalized = [normalize_activity(item) for item in activity_items(raw)]
+        result: list[NormalizedActivity] = []
+        for item in normalized:
+            activity_day = normalized_activity_date(item)
+            if activity_day is not None and not (start <= activity_day <= end):
+                continue
+            if normalized_type is not None and not activity_matches_type(
+                item, normalized_type
+            ):
+                continue
+            result.append(item)
+        return result
+
+    def activity_exercise_sets(
+        self, activity_id: str | int
+    ) -> NormalizedActivityExerciseSets:
+        """Read and normalize strength exercise sets for one activity."""
+        normalized_id = self._activity_id(activity_id)
+        raw = self._call(
+            "activity exercise sets",
+            lambda client: client.get_activity_exercise_sets(normalized_id),
+            not_found=True,
+        )
+        return normalize_activity_exercise_sets(raw, activity_id=normalized_id)
+
+    def update_activity_exercise_sets(
+        self, activity_id: str, sets: list[ExerciseSetUpdateItem]
+    ) -> dict[str, Any]:
+        """Replace exercise sets on one verified activity in a single PUT."""
+        if not isinstance(activity_id, str):
+            raise InvalidActivityRequestError(
+                "activity_id must be a positive numeric identifier"
+            )
+        normalized_id = self._activity_id(activity_id)
+        if normalized_id.startswith("0"):
+            raise InvalidActivityRequestError(
+                "activity_id must be a positive numeric identifier"
+            )
+        try:
+            validated_sets = validate_exercise_set_updates(sets)
+        except StrengthDefinitionError as exc:
+            raise InvalidActivityRequestError(str(exc)) from exc
+
+        current = self.activity_exercise_sets(normalized_id)
+        payload = serialize_exercise_sets_update(normalized_id, validated_sets)
+
+        def write(client: GarminClient) -> Any:
+            return _invoke_single_attempt_write(
+                client,
+                "set_activity_exercise_sets",
+                normalized_id,
+                payload,
+                guard=_WRITE_GUARD,
+                unsupported_message=(
+                    "Installed Garmin client does not support updating exercise sets"
+                ),
+                auth_error_cls=ActivityAuthenticationError,
+                endpoint_error_cls=ActivityEndpointError,
+                unsupported_error_cls=ActivityUnsupportedError,
+            )
+
+        raw = self._write_once("activity exercise sets update", write)
+        written = normalize_activity_exercise_sets(
+            raw if isinstance(raw, dict) and "exerciseSets" in raw else payload,
+            activity_id=normalized_id,
+        )
+        return {
+            "updated": True,
+            "activity_id": normalized_id,
+            "previous_active_set_count": current["active_set_count"],
+            "previous_total_reps": current["total_reps"],
+            "previous_total_volume_kg": current["total_volume_kg"],
+            "total_set_count": written["total_set_count"],
+            "active_set_count": written["active_set_count"],
+            "rest_set_count": written["rest_set_count"],
+            "total_reps": written["total_reps"],
+            "total_volume_kg": written["total_volume_kg"],
+            "exercises_performed": written["exercises_performed"],
+            "message": "Replaced exercise sets for this Garmin activity once.",
+        }
+
     def running_activities_by_date(
         self, start_date: str, end_date: str
     ) -> list[NormalizedActivity]:
@@ -367,6 +602,41 @@ class GarminActivityProvider:
         except Exception as exc:
             raise ActivityEndpointError(f"Garmin {operation} endpoint failed") from exc
 
+    def _write_once(
+        self, operation: str, callback: Callable[[GarminClient], Any]
+    ) -> Any:
+        """Invoke one activity write callback without retry or replay."""
+        try:
+            client = self._client_factory()
+        except ActivityProviderError:
+            raise
+        except GarminConnectAuthenticationError as exc:
+            raise ActivityAuthenticationError(_AUTH_FAILURE_MESSAGE) from exc
+        except GarminConnectTooManyRequestsError as exc:
+            raise ActivityEndpointError(
+                f"Garmin {operation} endpoint rate limit was reached"
+            ) from exc
+        except Exception as exc:
+            raise ActivityEndpointError(f"Garmin {operation} endpoint failed") from exc
+
+        try:
+            return callback(client)
+        except ActivityProviderError:
+            raise
+        except GarminConnectAuthenticationError as exc:
+            raise ActivityAuthenticationError(_AUTH_FAILURE_MESSAGE) from exc
+        except GarminConnectTooManyRequestsError as exc:
+            raise ActivityEndpointError(
+                f"Garmin {operation} endpoint rate limit was reached"
+            ) from exc
+        except GarminConnectNotFoundError as exc:
+            raise ActivityNotFoundError("Garmin activity was not found") from exc
+        except Exception as exc:
+            raise ActivityUncertainResultError(
+                f"Garmin {operation} result is uncertain; inspect Garmin Connect "
+                "before any retry"
+            ) from exc
+
 
 class RecoveryProviderError(RuntimeError):
     """Base class for stable, secret-safe recovery provider failures."""
@@ -434,6 +704,30 @@ class GarminRecoveryProvider:
         day = self._date(day)
         raw = self._call("Body Battery", lambda client: client.get_body_battery(day))
         return normalize_body_battery(raw, day)
+
+    def body_composition(
+        self, start_date: str, end_date: str
+    ) -> NormalizedBodyComposition:
+        """Return compact body composition measurements in kg and percentages."""
+        start_date = self._date(start_date, name="start_date")
+        end_date = self._date(end_date, name="end_date")
+        start = date.fromisoformat(start_date)
+        end = date.fromisoformat(end_date)
+        if start > end:
+            raise InvalidRecoveryRequestError(
+                "start_date must be on or before end_date"
+            )
+        day_count = (end - start).days + 1
+        if day_count > MAX_BODY_COMPOSITION_DAYS:
+            raise InvalidRecoveryRequestError(
+                "body-composition ranges must contain at most "
+                f"{MAX_BODY_COMPOSITION_DAYS} days"
+            )
+        raw = self._call(
+            "body composition",
+            lambda client: client.get_body_composition(start_date, end_date),
+        )
+        return normalize_body_composition(raw, start_date, end_date)
 
     def stress(self, day: str) -> NormalizedStress:
         day = self._date(day)
@@ -665,7 +959,7 @@ def validate_workout_date(value: Any, *, name: str) -> str:
 class GarminWorkoutProvider:
     """Isolate unofficial Garmin workout and calendar calls from MCP code."""
 
-    _write_guard = RLock()
+    _write_guard = _WRITE_GUARD
 
     def __init__(self, client_factory: Callable[[], GarminClient]) -> None:
         self._client_factory = client_factory
@@ -750,6 +1044,98 @@ class GarminWorkoutProvider:
                 if schedule["scheduled"]
                 else "The new workout was created and was already assigned to the "
                 "requested date; no additional schedule write occurred."
+            ),
+        }
+
+    def create_strength_workout(
+        self, definition: StrengthWorkoutDefinition
+    ) -> dict[str, Any]:
+        payload = serialize_strength_workout(definition)
+
+        def upload(client: GarminClient) -> Any:
+            return self._invoke_write_method_once(
+                client,
+                "upload_workout",
+                payload,
+                unsupported_message=(
+                    "Installed Garmin client does not support workout creation"
+                ),
+            )
+
+        raw = self._write_once("strength workout creation", upload)
+        workout_id = self._created_workout_id(raw, require_valid_identifier=False)
+        aggregates = aggregate_strength_workout(definition)
+        return {
+            "created": True,
+            "workout_id": workout_id,
+            "name": definition.name,
+            "sport_type": definition.sport_type,
+            "exercise_step_count": aggregates["exercise_step_count"],
+            "rest_step_count": aggregates["rest_step_count"],
+            "known_reps": aggregates["known_reps"],
+            "known_duration_s": aggregates["known_duration_s"],
+            "estimated_volume_kg": aggregates["estimated_volume_kg"],
+            "scheduled": False,
+            "message": "Strength workout created in Garmin Connect but not scheduled.",
+        }
+
+    def create_and_schedule_strength_workout(
+        self, definition: StrengthWorkoutDefinition, scheduled_date: str
+    ) -> dict[str, Any]:
+        """Create one validated strength workout, then schedule only its returned ID."""
+        scheduled_date = self._date(scheduled_date, name="scheduled_date")
+        payload = serialize_strength_workout(definition)
+        aggregates = aggregate_strength_workout(definition)
+
+        def upload(client: GarminClient) -> Any:
+            return self._invoke_write_method_once(
+                client,
+                "upload_workout",
+                payload,
+                unsupported_message=(
+                    "Installed Garmin client does not support workout creation"
+                ),
+            )
+
+        raw = self._write_once("strength workout creation", upload)
+        workout_id = self._created_workout_id(raw, require_valid_identifier=True)
+
+        base = {
+            "created": True,
+            "workout_id": workout_id,
+            "scheduled": False,
+            "already_scheduled": False,
+            "scheduled_workout_id": None,
+            "scheduled_date": scheduled_date,
+            "name": definition.name,
+            "sport_type": definition.sport_type,
+            "exercise_step_count": aggregates["exercise_step_count"],
+            "rest_step_count": aggregates["rest_step_count"],
+            "known_reps": aggregates["known_reps"],
+            "known_duration_s": aggregates["known_duration_s"],
+            "estimated_volume_kg": aggregates["estimated_volume_kg"],
+        }
+        try:
+            schedule = self.schedule_existing_workout(workout_id, scheduled_date)
+        except WorkoutProviderError as exc:
+            return {
+                **base,
+                "partial_failure": True,
+                "message": self._partial_schedule_failure_message(exc),
+            }
+
+        return {
+            **base,
+            "scheduled": schedule["scheduled"],
+            "already_scheduled": schedule["already_scheduled"],
+            "scheduled_workout_id": schedule["scheduled_workout_id"],
+            "partial_failure": False,
+            "message": (
+                "Exactly one new strength workout was created and scheduled in "
+                "Garmin Connect."
+                if schedule["scheduled"]
+                else "The new strength workout was created and was already assigned "
+                "to the requested date; no additional schedule write occurred."
             ),
         }
 
@@ -1317,55 +1703,13 @@ class GarminWorkoutProvider:
         *args: Any,
         unsupported_message: str,
     ) -> Any:
-        """Refresh expiring auth before one write, then block HTTP-401 replay.
-
-        Version 0.3.11's public write wrappers call the low-level client once,
-        but ``Client._run_request`` both refreshes expiring tokens before the
-        request and refreshes/replays after HTTP 401. Proactively refreshing
-        first prevents false authentication failures on writes without a
-        preceding read, while replacing ``_refresh_session`` during the write
-        still guarantees at most one HTTP write attempt.
-        """
-        method = getattr(client, method_name, None)
-        if not callable(method):
-            raise WorkoutUnsupportedError(unsupported_message)
-
-        transport = getattr(client, "client", None)
-        refresh = getattr(transport, "_refresh_session", None)
-        if transport is None or not callable(refresh):
-            return method(*args)
-
-        def block_write_replay() -> None:
-            raise GarminConnectAuthenticationError(
-                "Authentication refresh during a Garmin write is not replayed"
-            )
-
-        with cls._write_guard:
-            try:
-                ensure_session_ready(client)
-            except GarminConnectAuthenticationError as exc:
-                raise WorkoutAuthenticationError(_AUTH_FAILURE_MESSAGE) from exc
-            except GarminConnectTooManyRequestsError as exc:
-                raise WorkoutEndpointError(
-                    "Garmin token refresh rate limit was reached before write"
-                ) from exc
-            except Exception as exc:
-                raise WorkoutEndpointError(
-                    "Garmin token refresh failed before write; no write was attempted"
-                ) from exc
-
-            instance_values = getattr(transport, "__dict__", None)
-            if not isinstance(instance_values, dict):
-                raise WorkoutUnsupportedError(
-                    "Installed Garmin client cannot guarantee single-attempt writes"
-                )
-            had_override = "_refresh_session" in instance_values
-            prior_override = instance_values.get("_refresh_session")
-            transport._refresh_session = block_write_replay
-            try:
-                return method(*args)
-            finally:
-                if had_override:
-                    transport._refresh_session = prior_override
-                else:
-                    del transport._refresh_session
+        return _invoke_single_attempt_write(
+            client,
+            method_name,
+            *args,
+            guard=cls._write_guard,
+            unsupported_message=unsupported_message,
+            auth_error_cls=WorkoutAuthenticationError,
+            endpoint_error_cls=WorkoutEndpointError,
+            unsupported_error_cls=WorkoutUnsupportedError,
+        )

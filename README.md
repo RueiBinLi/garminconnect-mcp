@@ -21,16 +21,22 @@ authentication or endpoints may occasionally change.
 
 ### Read training and recovery data
 
-- List recent activities or runs within a date range.
+- List recent activities or runs within a date range, or list any sport
+  (including `strength_training`) up to 120 days via `garmin_activities_by_date`.
 - Inspect activity distance, duration, pace, heart rate, cadence, elevation,
-  calories, power, training effect/load, VO2 max, laps, recorded temperature,
-  and associated historical weather (with Celsius/Fahrenheit temperatures).
+  calories, power, training effect/load, VO2 max, strength sets/reps, laps,
+  recorded temperature, and associated historical weather (with
+  Celsius/Fahrenheit temperatures).
+- Inspect normalized strength exercise sets (weights in kg, reps, per-exercise
+  summaries, and total volume) without raw velocity/ROM noise.
 - Calculate factual aerobic-drift metrics for a run without returning the raw
   sample stream.
 - Read daily statistics, multi-day recovery summaries, heart rate, sleep, HRV,
-  Body Battery, stress, Training Readiness, and Training Status / VO2 max.
+  Body Battery, stress, body composition (weight, body fat, muscle/bone mass in
+  kg), Training Readiness, and Training Status / VO2 max.
 - Read configured running heart-rate zones.
-- List saved workouts and scheduled workouts.
+- List saved workouts, inspect normalized running or strength workout steps,
+  and view scheduled workouts.
 
 ### Analyze running
 
@@ -44,14 +50,21 @@ authentication or endpoints may occasionally change.
 The analysis separates Garmin measurements from interpretation. Missing values
 remain unavailable instead of being estimated or silently treated as zero.
 
-### Create and schedule running workouts
+### Create and schedule running and strength workouts
 
-- Validate and preview structured workouts entirely offline.
-- Create one reviewed running workout without scheduling it.
+- Search Garmin's offline catalog of 1,527 strength exercises across 47
+  categories (`garmin_search_strength_exercises`).
+- Validate and preview structured running or strength workouts entirely offline.
+- Create one reviewed running or strength workout without scheduling it.
 - Preview and schedule an existing workout on a specific date.
-- Create and schedule one new workout in a guarded operation.
-- Preview a weekly plan, review its exact fingerprint, and schedule only that
-  approved plan.
+- Create and schedule one new running or strength workout in a guarded
+  operation (scheduled strength workouts sync to paired Garmin watches for live
+  set/rest/weight tracking).
+- Preview a weekly running plan, review its exact fingerprint, and schedule
+  only that approved plan.
+- Preview and replace strength exercise sets on a completed activity
+  (`garmin_update_activity_exercise_sets`) when a watch misdetected exercises
+  or weights.
 - Remove a calendar assignment without deleting its workout template.
 
 Write tools default to preview/no-write behavior or require
@@ -237,11 +250,14 @@ When selecting tools directly, prefer these guarded sequences:
 
 | Goal | Preview/read tool | Confirmed write tool |
 | --- | --- | --- |
-| Create a workout | `garmin_preview_running_workout` | `garmin_create_running_workout` |
+| Create a running workout | `garmin_preview_running_workout` | `garmin_create_running_workout` |
+| Create a strength workout | `garmin_preview_strength_workout` | `garmin_create_strength_workout` |
 | Schedule an existing workout | `garmin_preview_workout_schedule` | `garmin_schedule_existing_workout` |
 | Move a scheduled workout | `garmin_reschedule_existing_workout` without confirmation | The same tool with `confirmed=true` |
-| Create and schedule | `garmin_preview_create_and_schedule_running_workout` | `garmin_create_and_schedule_running_workout` |
+| Create and schedule a run | `garmin_preview_create_and_schedule_running_workout` | `garmin_create_and_schedule_running_workout` |
+| Create and schedule strength | `garmin_preview_create_and_schedule_strength_workout` | `garmin_create_and_schedule_strength_workout` |
 | Plan and schedule a week | `garmin_preview_weekly_running_plan` | `garmin_schedule_weekly_running_plan` |
+| Fix logged strength sets | `garmin_update_activity_exercise_sets` without confirmation | The same tool with `confirmed=true` |
 | Remove a calendar assignment | `garmin_unschedule_existing_workout` without confirmation | The same tool with `confirmed=true` |
 | Permanently delete a workout template | `garmin_delete_workout` without confirmation | The same tool with `confirmed=true` |
 
@@ -272,6 +288,7 @@ Recovery and physiology:
 - `garmin_hrv`
 - `garmin_hrv_range`
 - `garmin_body_battery`
+- `garmin_body_composition`
 - `garmin_stress`
 - `garmin_training_readiness`
 - `garmin_training_status`
@@ -285,6 +302,9 @@ Activities and analysis:
 - `garmin_activity_weather`
 - `garmin_activity_splits`
 - `garmin_activity_aerobic_drift`
+- `garmin_activities_by_date`
+- `garmin_activity_exercise_sets`
+- `garmin_update_activity_exercise_sets`
 - `garmin_running_activities_by_date`
 - `garmin_weekly_running_summary`
 - `garmin_compare_running_weeks`
@@ -305,6 +325,11 @@ Workouts and scheduling:
 - `garmin_delete_workout`
 - `garmin_preview_create_and_schedule_running_workout`
 - `garmin_create_and_schedule_running_workout`
+- `garmin_search_strength_exercises`
+- `garmin_preview_strength_workout`
+- `garmin_create_strength_workout`
+- `garmin_preview_create_and_schedule_strength_workout`
+- `garmin_create_and_schedule_strength_workout`
 - `garmin_preview_weekly_running_plan`
 - `garmin_schedule_weekly_running_plan`
 
@@ -326,6 +351,8 @@ Workouts and scheduling:
 For deeper implementation details, see
 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). For opt-in manual Garmin checks
 and troubleshooting, see [`docs/MANUAL_TESTING.md`](docs/MANUAL_TESTING.md).
+For the shared MCP ↔ iOS fitness app data contract and handoff checklist, see
+[`docs/IOS_APP_HANDOFF.md`](docs/IOS_APP_HANDOFF.md).
 
 ## Development
 

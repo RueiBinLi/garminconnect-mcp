@@ -120,6 +120,27 @@ class NormalizedTrainingStatus(TypedDict):
     cycling_vo2_max: float | None
 
 
+class NormalizedBodyCompositionEntry(TypedDict):
+    date: str | None
+    weight_kg: float | None
+    bmi: float | None
+    body_fat_pct: float | None
+    body_water_pct: float | None
+    muscle_mass_kg: float | None
+    bone_mass_kg: float | None
+    visceral_fat_native: float | None
+    metabolic_age_years: int | None
+    physique_rating_native: float | None
+
+
+class NormalizedBodyComposition(TypedDict):
+    start_date: str
+    end_date: str
+    entry_count: int
+    averages: NormalizedBodyCompositionEntry
+    entries: list[NormalizedBodyCompositionEntry]
+
+
 class NormalizedDailyRecovery(TypedDict):
     date: str
     resting_heart_rate_bpm: float | None
@@ -743,3 +764,84 @@ def normalize_training_status(
         if key not in {"date", "available"}
     )
     return result
+
+
+def _grams_to_kg(value: Any) -> float | None:
+    grams = _number(value)
+    if grams is None or grams <= 0:
+        return None
+    return round(grams / 1000.0, 2)
+
+
+def _normalize_body_comp_row(
+    row: dict[str, Any], *, row_date: str | None
+) -> NormalizedBodyCompositionEntry:
+    return {
+        "date": row_date,
+        "weight_kg": _grams_to_kg(row.get("weight")),
+        "bmi": _number(row.get("bmi")),
+        "body_fat_pct": _number(row.get("bodyFat")),
+        "body_water_pct": _number(row.get("bodyWater")),
+        "muscle_mass_kg": _grams_to_kg(row.get("muscleMass")),
+        "bone_mass_kg": _grams_to_kg(row.get("boneMass")),
+        "visceral_fat_native": _number(row.get("visceralFat")),
+        "metabolic_age_years": _integer(row.get("metabolicAge")),
+        "physique_rating_native": _number(row.get("physiqueRating")),
+    }
+
+
+def normalize_body_composition(
+    raw: Any, start_date: str, end_date: str
+) -> NormalizedBodyComposition:
+    """Normalize Garmin body composition entries and averages into kg/% units."""
+    start_date = validate_date(start_date, name="start_date")
+    end_date = validate_date(end_date, name="end_date")
+    data = _object_or_missing(raw, operation="body-composition")
+    if data is not None and not {
+        "dateWeightList",
+        "totalAverage",
+        "startDate",
+        "endDate",
+    }.intersection(data):
+        raise MalformedRecoveryResponseError(
+            "Garmin returned an unrecognized body-composition response"
+        )
+    data = data or {}
+
+    raw_entries = data.get("dateWeightList")
+    if raw_entries is None:
+        raw_entries = []
+    if not isinstance(raw_entries, list) or any(
+        not isinstance(item, dict) for item in raw_entries
+    ):
+        raise MalformedRecoveryResponseError(
+            "Garmin returned malformed body-composition entries"
+        )
+
+    entries: list[NormalizedBodyCompositionEntry] = []
+    for item in raw_entries:
+        raw_date = _text(item.get("calendarDate"))
+        if raw_date is not None:
+            try:
+                entry_date = validate_date(raw_date)
+            except ValueError:
+                entry_date = None
+        else:
+            ts = _timestamp_utc(item.get("date"))
+            entry_date = ts[:10] if ts is not None else None
+        entries.append(_normalize_body_comp_row(item, row_date=entry_date))
+
+    raw_avg = data.get("totalAverage")
+    if raw_avg is not None and not isinstance(raw_avg, dict):
+        raise MalformedRecoveryResponseError(
+            "Garmin returned malformed body-composition averages"
+        )
+    averages = _normalize_body_comp_row(raw_avg or {}, row_date=None)
+
+    return {
+        "start_date": start_date,
+        "end_date": end_date,
+        "entry_count": len(entries),
+        "averages": averages,
+        "entries": entries,
+    }

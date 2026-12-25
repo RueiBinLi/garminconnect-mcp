@@ -194,15 +194,18 @@ def test_installed_write_wrappers_match_audited_single_call_source() -> None:
     unschedule_source = inspect.getsource(Garmin.unschedule_workout)
     upload_source = inspect.getsource(Garmin.upload_workout)
     delete_source = inspect.getsource(Garmin.delete_workout)
+    set_sets_source = inspect.getsource(Garmin.set_activity_exercise_sets)
 
     assert upload_source.count("self.client.post(") == 1
     assert schedule_source.count("self.client.post(") == 1
     assert unschedule_source.count("self.client.delete(") == 1
     assert delete_source.count("self.client.delete(") == 1
+    assert set_sets_source.count("self.client.put(") == 1
     assert "connectapi(" not in upload_source
     assert "connectapi(" not in schedule_source
     assert "connectapi(" not in unschedule_source
     assert "connectapi(" not in delete_source
+    assert "connectapi(" not in set_sets_source
 
 
 def creation_definition() -> WorkoutDefinition:
@@ -1334,3 +1337,101 @@ def test_delete_workout_blocks_http_401_replay() -> None:
 
     assert client.client.http_attempts == 1
     assert client.client.refreshes == 0
+
+
+def test_create_and_schedule_strength_workout_uploads_and_handles_partial_failure() -> (
+    None
+):
+    from garminconnect_mcp.strength import (
+        StrengthWorkoutDefinition,
+        serialize_strength_workout,
+    )
+
+    definition = StrengthWorkoutDefinition.model_validate(
+        {
+            "name": "Synthetic Upper Push",
+            "steps": [
+                {
+                    "step_type": "repeat",
+                    "repeat_count": 3,
+                    "steps": [
+                        {
+                            "step_type": "exercise",
+                            "category": "BENCH_PRESS",
+                            "exercise_name": "BARBELL_BENCH_PRESS",
+                            "duration": {"duration_type": "reps", "reps": 8},
+                            "weight_kg": 60.0,
+                        },
+                        {
+                            "step_type": "rest",
+                            "duration": {"duration_type": "time", "duration_s": 90},
+                        },
+                    ],
+                }
+            ],
+        },
+        strict=True,
+    )
+
+    client = SyntheticClient(
+        upload_response={
+            "workoutId": 8200000011,
+            "workoutName": "Synthetic Upper Push",
+            "sportType": {"sportTypeKey": "strength_training"},
+        },
+        schedule_response={
+            "workoutScheduleId": 8400000011,
+            "calendarDate": "2030-06-20",
+            "workout": saved(8200000011, sport="strength_training"),
+        },
+    )
+
+    created = provider(client).create_strength_workout(definition)
+    assert created == {
+        "created": True,
+        "workout_id": "8200000011",
+        "name": "Synthetic Upper Push",
+        "sport_type": "strength_training",
+        "exercise_step_count": 3,
+        "rest_step_count": 3,
+        "known_reps": 24,
+        "known_duration_s": 270.0,
+        "estimated_volume_kg": 1440.0,
+        "scheduled": False,
+        "message": "Strength workout created in Garmin Connect but not scheduled.",
+    }
+    assert client.calls == [
+        ("upload_workout", (serialize_strength_workout(definition),))
+    ]
+
+    client.calls.clear()
+    combined = provider(client).create_and_schedule_strength_workout(
+        definition, "2030-06-20"
+    )
+    assert combined["created"] is True
+    assert combined["scheduled"] is True
+    assert combined["partial_failure"] is False
+    assert combined["workout_id"] == "8200000011"
+    assert combined["scheduled_workout_id"] == "8400000011"
+    assert [c[0] for c in client.calls] == [
+        "upload_workout",
+        "get_scheduled_workouts",
+        "schedule_workout",
+    ]
+
+    partial_client = SyntheticClient(
+        upload_response={
+            "workoutId": 8200000012,
+            "workoutName": "Synthetic Upper Push",
+            "sportType": {"sportTypeKey": "strength_training"},
+        },
+        write_error=GarminConnectConnectionError("private schedule fail"),
+    )
+    partial = provider(partial_client).create_and_schedule_strength_workout(
+        definition, "2030-06-20"
+    )
+    assert partial["created"] is True
+    assert partial["scheduled"] is False
+    assert partial["partial_failure"] is True
+    assert partial["workout_id"] == "8200000012"
+    assert "private" not in repr(partial).casefold()

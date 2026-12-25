@@ -325,3 +325,59 @@ def test_workout_detail_supports_hr_zone_number_and_rejects_malformed_segments()
                 "workoutSegments": "invalid",
             }
         )
+
+
+def test_workout_detail_normalizes_strength_reps_category_and_weight_kg() -> None:
+    detail = normalize_workout_detail(
+        {
+            "workoutId": 8100000080,
+            "workoutName": "Synthetic Strength Template",
+            "sportType": {"sportTypeKey": "strength_training"},
+            "workoutSegments": [
+                {
+                    "workoutSteps": [
+                        {
+                            "stepOrder": 1,
+                            "stepType": {"stepTypeKey": "interval"},
+                            "endCondition": {"conditionTypeKey": "reps"},
+                            "endConditionValue": 10.0,
+                            "targetType": {"workoutTargetTypeKey": "no.target"},
+                            "category": "BENCH_PRESS",
+                            "exerciseName": "BARBELL_BENCH_PRESS",
+                            "weightValue": 72500.0,
+                            "weightUnit": {
+                                "unitId": 8,
+                                "unitKey": "kilogram",
+                                "factor": 1000.0,
+                            },
+                        },
+                        {
+                            "stepOrder": 2,
+                            "stepType": {"stepTypeKey": "rest"},
+                            "endCondition": {"conditionTypeKey": "time"},
+                            "endConditionValue": 90.0,
+                            "targetType": {"workoutTargetTypeKey": "no.target"},
+                        },
+                    ]
+                }
+            ],
+        }
+    )
+    assert detail["sport_type"] == "strength_training"
+    assert detail["steps"] == [
+        {
+            "step_order": 1,
+            "step_type": "exercise",
+            "duration": {"duration_type": "reps", "reps": 10},
+            "target": {"target_type": "none"},
+            "category": "BENCH_PRESS",
+            "exercise_name": "BARBELL_BENCH_PRESS",
+            "weight_kg": 72.5,
+        },
+        {
+            "step_order": 2,
+            "step_type": "rest",
+            "duration": {"duration_type": "time", "duration_s": 90.0},
+            "target": {"target_type": "none"},
+        },
+    ]

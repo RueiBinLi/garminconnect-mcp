@@ -28,6 +28,9 @@ class NormalizedActivity(TypedDict):
     average_power_w: float | None
     normalized_power_w: float | None
     vo2_max: float | None
+    total_sets: int | None
+    active_sets: int | None
+    total_reps: int | None
 
 
 class ActivitySplit(TypedDict):
@@ -44,14 +47,6 @@ class ActivitySplit(TypedDict):
     maximum_heart_rate_bpm: float | None
     average_cadence_spm: float | None
     elevation_gain_m: float | None
-    calories_kcal: float | None
-    aerobic_training_effect: float | None
-    anaerobic_training_effect: float | None
-    activity_training_load: float | None
-    training_effect_label: str | None
-    average_power_w: float | None
-    normalized_power_w: float | None
-    vo2_max: float | None
     elevation_loss_m: float | None
     intensity_type: str | None
 
@@ -93,6 +88,11 @@ def _number(value: Any) -> float | None:
         return None
     result = float(value)
     return result if math.isfinite(result) else None
+
+
+def _integer(value: Any) -> int | None:
+    number = _number(value)
+    return int(number) if number is not None and number.is_integer() else None
 
 
 def _text(value: Any) -> str | None:
@@ -212,6 +212,11 @@ def normalize_activity(raw: Any) -> NormalizedActivity:
             _from_layers(layers, ("normPower", "normalizedPower"))
         ),
         "vo2_max": _number(_from_layers(layers, ("vO2MaxValue",))),
+        "total_sets": _integer(_from_layers(layers, ("totalSets",))),
+        "active_sets": _integer(_from_layers(layers, ("activeSets",))),
+        "total_reps": _integer(
+            _from_layers(layers, ("totalReps", "totalExerciseReps"))
+        ),
     }
 
 
@@ -278,6 +283,32 @@ def normalize_activity_splits(
 def activity_is_running(activity: NormalizedActivity) -> bool:
     activity_type = activity["activity_type"]
     return activity_type is not None and "run" in activity_type.casefold()
+
+
+def activity_matches_type(activity: NormalizedActivity, requested_type: str) -> bool:
+    activity_type = activity["activity_type"]
+    if activity_type is None:
+        return False
+    key = activity_type.casefold()
+    target = requested_type.strip().casefold()
+    if target == "running":
+        return "run" in key
+    if target in {"strength", "strength_training"}:
+        return "strength" in key
+    if target == "fitness_equipment":
+        return (
+            key
+            in {
+                "fitness_equipment",
+                "strength_training",
+                "indoor_cardio",
+                "elliptical",
+                "stair_climbing",
+                "hiit",
+            }
+            or "strength" in key
+        )
+    return key == target or target in key
 
 
 def normalized_activity_date(activity: NormalizedActivity) -> date | None:

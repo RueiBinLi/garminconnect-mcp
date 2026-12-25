@@ -5,6 +5,7 @@ import pytest
 from garminconnect_mcp.recovery import (
     MalformedRecoveryResponseError,
     normalize_body_battery,
+    normalize_body_composition,
     normalize_daily_statistics,
     normalize_heart_rate,
     normalize_hrv,
@@ -344,3 +345,68 @@ def test_training_status_normalizes_load_balance_and_vo2_max_without_ids() -> No
     )
     assert unavailable["available"] is False
     assert unavailable["running_vo2_max"] is None
+
+
+def test_body_composition_converts_grams_to_kg_and_discards_private_ids() -> None:
+    result = normalize_body_composition(
+        {
+            "startDate": "2030-04-01",
+            "endDate": "2030-04-12",
+            "dateWeightList": [
+                {
+                    "samplePk": 999999111,
+                    "calendarDate": "2030-04-05",
+                    "weight": 72450.0,
+                    "bmi": 22.8,
+                    "bodyFat": 15.2,
+                    "bodyWater": 61.5,
+                    "muscleMass": 34200.0,
+                    "boneMass": 3100.0,
+                    "visceralFat": 6,
+                    "metabolicAge": 26,
+                    "physiqueRating": 5,
+                    "sourceType": "INDEX_SCALE",
+                }
+            ],
+            "totalAverage": {
+                "weight": 72450.0,
+                "bmi": 22.8,
+                "bodyFat": 15.2,
+                "bodyWater": 61.5,
+                "muscleMass": 34200.0,
+                "boneMass": 3100.0,
+                "visceralFat": 6,
+                "metabolicAge": 26,
+                "physiqueRating": 5,
+                "from": 1901234567000,
+                "until": 1902234567000,
+            },
+        },
+        "2030-04-01",
+        "2030-04-12",
+    )
+
+    assert result["start_date"] == "2030-04-01"
+    assert result["end_date"] == "2030-04-12"
+    assert result["entry_count"] == 1
+    assert result["entries"][0] == {
+        "date": "2030-04-05",
+        "weight_kg": 72.45,
+        "bmi": 22.8,
+        "body_fat_pct": 15.2,
+        "body_water_pct": 61.5,
+        "muscle_mass_kg": 34.2,
+        "bone_mass_kg": 3.1,
+        "visceral_fat_native": 6.0,
+        "metabolic_age_years": 26,
+        "physique_rating_native": 5.0,
+    }
+    assert result["averages"]["weight_kg"] == 72.45
+    assert "999999111" not in repr(result)
+    assert "samplePk" not in repr(result)
+
+    empty = normalize_body_composition(
+        {"dateWeightList": [], "totalAverage": {}}, "2030-04-01", "2030-04-12"
+    )
+    assert empty["entry_count"] == 0
+    assert empty["averages"]["weight_kg"] is None

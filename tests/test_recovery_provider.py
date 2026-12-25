@@ -258,3 +258,31 @@ def test_recovery_summary_rejects_invalid_ranges_before_call(
     with pytest.raises(InvalidRecoveryRequestError):
         provider(client).recovery_summary(start, end)
     assert client.calls == []
+
+
+def test_body_composition_provider_validates_bounds_and_normalizes() -> None:
+    class BodyCompClient(SyntheticRecoveryClient):
+        def get_body_composition(
+            self, startdate: str, enddate: str | None = None
+        ) -> Any:
+            self.calls.append(("get_body_composition", (startdate, enddate)))
+            return {
+                "dateWeightList": [
+                    {
+                        "calendarDate": "2030-04-02",
+                        "weight": 70000.0,
+                        "bodyFat": 14.5,
+                    }
+                ],
+                "totalAverage": {"weight": 70000.0, "bodyFat": 14.5},
+            }
+
+    client = BodyCompClient()
+    result = provider(client).body_composition("2030-04-01", "2030-07-29")
+    assert result["entry_count"] == 1
+    assert result["entries"][0]["weight_kg"] == 70.0
+    assert client.calls == [("get_body_composition", ("2030-04-01", "2030-07-29"))]
+
+    with pytest.raises(InvalidRecoveryRequestError):
+        provider(client).body_composition("2030-04-01", "2030-07-30")
+    assert len(client.calls) == 1

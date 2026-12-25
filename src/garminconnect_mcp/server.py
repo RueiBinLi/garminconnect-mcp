@@ -31,6 +31,17 @@ from .provider import (
     validate_workout_date,
     validate_workout_identifier,
 )
+from .strength import (
+    ExerciseSetUpdateItem,
+    StrengthDefinitionError,
+    StrengthWorkoutDefinition,
+    aggregate_strength_workout,
+    normalize_activity_exercise_sets,
+    preview_strength_workout,
+    search_strength_exercises,
+    serialize_exercise_sets_update,
+    validate_exercise_set_updates,
+)
 from .training import (
     compare_recent_weekly_longest_runs,
     compare_week_summaries,
@@ -336,6 +347,23 @@ def garmin_body_battery(day: str | None = None) -> dict[str, Any]:
 
 
 @mcp.tool()
+def garmin_body_composition(
+    start_date: StrictStr, end_date: StrictStr
+) -> dict[str, Any]:
+    """Get normalized body composition entries and averages for up to 120 days.
+
+    Dates must use strict YYYY-MM-DD. Weight, muscle mass, and bone mass use
+    kilograms (converted from Garmin grams); body fat and body water use
+    percentages. Private account/device IDs and raw timestamps are discarded,
+    unavailable fields are null, and this tool is read-only.
+    """
+    return _recovery_provider().body_composition(start_date, end_date)
+
+
+_forbid_unknown_tool_arguments("garmin_body_composition")
+
+
+@mcp.tool()
 def garmin_stress(day: str | None = None) -> dict[str, Any]:
     """Get normalized daily stress summary values for a YYYY-MM-DD date.
 
@@ -484,6 +512,128 @@ def garmin_activity_aerobic_drift(activity_id: PositiveIdentifier) -> dict[str, 
 
 
 _forbid_unknown_tool_arguments("garmin_activity_aerobic_drift")
+
+
+@mcp.tool()
+def garmin_activities_by_date(
+    start_date: StrictStr,
+    end_date: StrictStr,
+    activity_type: StrictStr | None = None,
+) -> dict[str, Any]:
+    """List normalized activities across any sport for up to 120 inclusive days.
+
+    Dates must use strict YYYY-MM-DD. Optional activity_type filters activities
+    (for example: 'running', 'strength_training', 'strength', 'cycling',
+    'swimming', 'walking', 'hiking', or 'fitness_equipment'). Strength queries
+    automatically use Garmin's fitness_equipment filter and post-filter locally.
+    Measurements use meters, seconds, seconds per kilometer, bpm, spm, kcal,
+    watts, plus total_sets, active_sets, and total_reps for strength sessions.
+    Missing fields are null. This tool is read-only.
+    """
+    items = _activity_provider().activities_by_date(
+        start_date, end_date, activity_type=activity_type
+    )
+    return {
+        "start_date": start_date,
+        "end_date": end_date,
+        "activity_type": activity_type.strip().casefold()
+        if isinstance(activity_type, str) and activity_type.strip()
+        else None,
+        "inclusive": True,
+        "count": len(items),
+        "items": items,
+    }
+
+
+_forbid_unknown_tool_arguments("garmin_activities_by_date")
+
+
+@mcp.tool()
+def garmin_activity_exercise_sets(
+    activity_id: PositiveIdentifier,
+) -> dict[str, Any]:
+    """Get normalized strength exercise sets, weights (kg), and volume summary.
+
+    Accepts a positive numeric activity_id string or integer. Converts Garmin's
+    gram weights to weight_kg, summarizes per-exercise active sets, reps, max
+    weight, and total volume_kg, and strips empty raw velocity/ROM fields.
+    Missing or bodyweight loads are null. This tool is read-only.
+    """
+    return _activity_provider().activity_exercise_sets(activity_id)
+
+
+_forbid_unknown_tool_arguments("garmin_activity_exercise_sets")
+
+
+@mcp.tool()
+def garmin_update_activity_exercise_sets(
+    activity_id: StrictStr,
+    sets: list[ExerciseSetUpdateItem],
+    confirmed: StrictBool = False,
+) -> dict[str, Any]:
+    """Preview or replace strength exercise sets on one completed activity.
+
+    Because Garmin's exerciseSets endpoint replaces all sets for an activity,
+    supply the full ordered list of active/rest sets using Garmin's validated
+    exercise categories and names (look up via garmin_search_strength_exercises)
+    with weights in kg. The default confirmed=false reads the current sets and
+    returns a compact before/after comparison without modifying Garmin. Set
+    confirmed=true only after reviewing the preview to issue a single PUT once.
+    """
+    if (
+        not isinstance(activity_id, str)
+        or not activity_id.isascii()
+        or not activity_id.isdecimal()
+        or activity_id.startswith("0")
+        or len(activity_id) > 20
+    ):
+        raise InvalidActivityRequestError(
+            "activity_id must be a positive numeric identifier"
+        )
+    try:
+        validated_sets = validate_exercise_set_updates(sets)
+    except StrengthDefinitionError as exc:
+        raise InvalidActivityRequestError(str(exc)) from exc
+    if not isinstance(confirmed, bool):
+        raise InvalidActivityRequestError("confirmed must be a boolean")
+
+    if confirmed:
+        return _activity_provider().update_activity_exercise_sets(
+            activity_id, validated_sets
+        )
+
+    current = _activity_provider().activity_exercise_sets(activity_id)
+    proposed_payload = serialize_exercise_sets_update(activity_id, validated_sets)
+    proposed = normalize_activity_exercise_sets(
+        proposed_payload, activity_id=activity_id
+    )
+    return {
+        "updated": False,
+        "activity_id": activity_id,
+        "current": {
+            "total_set_count": current["total_set_count"],
+            "active_set_count": current["active_set_count"],
+            "rest_set_count": current["rest_set_count"],
+            "total_reps": current["total_reps"],
+            "total_volume_kg": current["total_volume_kg"],
+            "exercises_performed": current["exercises_performed"],
+        },
+        "proposed": {
+            "total_set_count": proposed["total_set_count"],
+            "active_set_count": proposed["active_set_count"],
+            "rest_set_count": proposed["rest_set_count"],
+            "total_reps": proposed["total_reps"],
+            "total_volume_kg": proposed["total_volume_kg"],
+            "exercises_performed": proposed["exercises_performed"],
+        },
+        "message": (
+            "Preview only: Garmin exercise sets were not modified. Call again "
+            "with confirmed=true to replace all sets on this activity once."
+        ),
+    }
+
+
+_forbid_unknown_tool_arguments("garmin_update_activity_exercise_sets")
 
 
 @mcp.tool()
@@ -839,6 +989,153 @@ def garmin_create_and_schedule_running_workout(
 
 
 _forbid_unknown_tool_arguments("garmin_create_and_schedule_running_workout")
+
+
+@mcp.tool()
+def garmin_search_strength_exercises(
+    query: StrictStr = "",
+    category: StrictStr | None = None,
+    limit: StrictInt = 20,
+) -> dict[str, Any]:
+    """Search Garmin's offline catalog of 1,527 strength exercises and 47 categories.
+
+    Returns exact Garmin category and exercise_name values required when
+    creating structured strength workouts or updating activity exercise sets.
+    Pass an empty query without a category to also inspect all 47 valid
+    categories. Fully offline and read-only (no Garmin client or network call).
+    """
+    return search_strength_exercises(query, category=category, limit=limit)
+
+
+_forbid_unknown_tool_arguments("garmin_search_strength_exercises")
+
+
+@mcp.tool()
+def garmin_preview_strength_workout(
+    definition: StrengthWorkoutDefinition,
+) -> dict[str, Any]:
+    """Validate and preview a structured strength workout entirely offline.
+
+    Supports warmup, exercise, rest, cooldown, and bounded repeat groups (sets
+    blocks). Exercise steps validate category and optional exercise_name
+    against Garmin's official catalog, accept reps/time/open durations, and
+    express loads in weight_kg (serialized to Garmin grams internally).
+    Performs no Garmin client, network, creation, or scheduling call.
+    """
+    if not isinstance(definition, StrengthWorkoutDefinition):
+        definition = StrengthWorkoutDefinition.model_validate(definition, strict=True)
+    return preview_strength_workout(definition)
+
+
+_forbid_unknown_tool_arguments("garmin_preview_strength_workout")
+
+
+@mcp.tool()
+def garmin_create_strength_workout(
+    definition: StrengthWorkoutDefinition, confirmed: StrictBool = False
+) -> dict[str, Any]:
+    """Create exactly one validated strength workout, without scheduling it.
+
+    Uses the same strict StrengthWorkoutDefinition schema as
+    garmin_preview_strength_workout. The default confirmed=false is fully
+    offline and performs no Garmin client or network call. Set confirmed=true
+    only after reviewing the exact preview to upload once without retries.
+    """
+    if not isinstance(definition, StrengthWorkoutDefinition):
+        definition = StrengthWorkoutDefinition.model_validate(definition, strict=True)
+    if not isinstance(confirmed, bool):
+        raise InvalidWorkoutRequestError("confirmed must be a boolean")
+    if not confirmed:
+        aggregates = aggregate_strength_workout(definition)
+        return {
+            "created": False,
+            "workout_id": None,
+            "name": definition.name,
+            "sport_type": definition.sport_type,
+            "exercise_step_count": aggregates["exercise_step_count"],
+            "rest_step_count": aggregates["rest_step_count"],
+            "known_reps": aggregates["known_reps"],
+            "known_duration_s": aggregates["known_duration_s"],
+            "estimated_volume_kg": aggregates["estimated_volume_kg"],
+            "scheduled": False,
+            "message": (
+                "Not created; preview the validated strength workout, then call "
+                "again with confirmed=true to create exactly one unscheduled "
+                "strength workout."
+            ),
+        }
+    return _workout_provider().create_strength_workout(definition)
+
+
+_forbid_unknown_tool_arguments("garmin_create_strength_workout")
+
+
+def _combined_strength_workout_preview(
+    definition: StrengthWorkoutDefinition, scheduled_date: Any
+) -> dict[str, Any]:
+    scheduled_date = validate_workout_date(scheduled_date, name="scheduled_date")
+    preview = preview_strength_workout(definition)
+    return {
+        "definition": preview["definition"],
+        "expanded_steps": preview["expanded_steps"],
+        "aggregates": preview["aggregates"],
+        "scheduled_date": scheduled_date,
+        "created": False,
+        "scheduled": False,
+        "preview_only": True,
+        "message": "Preview only: no Garmin workout or calendar change occurred.",
+        "device_sync_warning": (
+            "Garmin may later synchronize scheduled calendar state to connected "
+            "devices; this server will not call a device-push method."
+        ),
+    }
+
+
+@mcp.tool()
+def garmin_preview_create_and_schedule_strength_workout(
+    definition: StrengthWorkoutDefinition, scheduled_date: StrictStr
+) -> dict[str, Any]:
+    """Preview one validated strength-workout creation and date entirely offline.
+
+    The definition uses the strict StrengthWorkoutDefinition schema with
+    explicit weight_kg/duration_s/reps units, and scheduled_date must be
+    strict YYYY-MM-DD. No Garmin client, network, creation, or calendar call
+    is made.
+    """
+    if not isinstance(definition, StrengthWorkoutDefinition):
+        definition = StrengthWorkoutDefinition.model_validate(definition, strict=True)
+    return _combined_strength_workout_preview(definition, scheduled_date)
+
+
+_forbid_unknown_tool_arguments("garmin_preview_create_and_schedule_strength_workout")
+
+
+@mcp.tool()
+def garmin_create_and_schedule_strength_workout(
+    definition: StrengthWorkoutDefinition,
+    scheduled_date: StrictStr,
+    confirmed: StrictBool = False,
+) -> dict[str, Any]:
+    """Create one new strength workout and schedule only that workout once.
+
+    The default confirmed=false is fully offline. Set confirmed=true only after
+    approving the exact preview. A confirmed call uploads exactly one validated
+    strength workout, uses only its returned ID for an exact duplicate read,
+    and schedules at most once without retries, cleanup, or direct device push.
+    """
+    if not isinstance(definition, StrengthWorkoutDefinition):
+        definition = StrengthWorkoutDefinition.model_validate(definition, strict=True)
+    preview = _combined_strength_workout_preview(definition, scheduled_date)
+    if not isinstance(confirmed, bool):
+        raise InvalidWorkoutRequestError("confirmed must be a boolean")
+    if not confirmed:
+        return preview
+    return _workout_provider().create_and_schedule_strength_workout(
+        definition, scheduled_date
+    )
+
+
+_forbid_unknown_tool_arguments("garmin_create_and_schedule_strength_workout")
 
 
 def _schedule_preview(workout_id: Any, scheduled_date: Any) -> dict[str, Any]:

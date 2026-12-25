@@ -267,6 +267,9 @@ def _normalize_step_duration(step: dict[str, Any]) -> dict[str, Any]:
         return {"duration_type": "time", "duration_s": value}
     if normalized_key == "distance":
         return {"duration_type": "distance", "distance_m": value}
+    if normalized_key in {"reps", "fixed.repetition"}:
+        reps = _positive_int(value)
+        return {"duration_type": "reps", "reps": reps}
     if normalized_key in {"lap.button", "open"}:
         return {"duration_type": "open"}
     if normalized_key:
@@ -326,8 +329,30 @@ def _normalize_step_target(step: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def _step_weight_kg(step: dict[str, Any]) -> float | None:
+    raw_weight = _number(step.get("weightValue"))
+    if raw_weight is None or raw_weight <= 0:
+        return None
+    unit = step.get("weightUnit")
+    unit_key = (
+        _text(_first_present(unit, ("unitKey", "key")))
+        if isinstance(unit, dict)
+        else None
+    )
+    factor = _number(unit.get("factor")) if isinstance(unit, dict) else None
+    if unit_key and unit_key.casefold() == "pound":
+        if factor is not None and factor > 0:
+            return round(raw_weight / 1000.0, 2)
+        return round(raw_weight * 0.45359237, 2)
+    if factor is not None and factor > 0:
+        return round(raw_weight / factor, 2)
+    return (
+        round(raw_weight / 1000.0, 2) if raw_weight >= 1000.0 else round(raw_weight, 2)
+    )
+
+
 def _normalize_workout_steps(
-    raw_steps: Any, *, depth: int = 0
+    raw_steps: Any, *, depth: int = 0, sport_type: str | None = None
 ) -> tuple[list[dict[str, Any]], int]:
     if depth > _MAX_WORKOUT_DETAIL_DEPTH:
         raise MalformedWorkoutResponseError(
@@ -363,7 +388,9 @@ def _normalize_workout_steps(
                 _first_present(step, ("numberOfIterations", "endConditionValue"))
             )
             child_steps, child_expanded = _normalize_workout_steps(
-                nested if nested is not None else [], depth=depth + 1
+                nested if nested is not None else [],
+                depth=depth + 1,
+                sport_type=sport_type,
             )
             expanded_count += child_expanded * (repeat_count or 1)
             normalized.append(
@@ -376,12 +403,27 @@ def _normalize_workout_steps(
             )
             continue
 
+        category = _text(step.get("category"))
+        if normalized_type == "run" and (
+            category is not None
+            or (sport_type is not None and "strength" in sport_type.casefold())
+        ):
+            normalized_type = "exercise"
+
         item: dict[str, Any] = {
             "step_order": step_order,
             "step_type": normalized_type,
             "duration": _normalize_step_duration(step),
             "target": _normalize_step_target(step),
         }
+        if category is not None:
+            item["category"] = category
+        exercise_name = _text(step.get("exerciseName"))
+        if exercise_name is not None:
+            item["exercise_name"] = exercise_name
+        weight_kg = _step_weight_kg(step)
+        if weight_kg is not None:
+            item["weight_kg"] = weight_kg
         note = _text(step.get("description"))
         if note is not None:
             item["description"] = note
@@ -413,7 +455,9 @@ def normalize_workout_detail(raw: Any) -> NormalizedWorkoutDetail:
                 )
             raw_steps.extend(segment_steps)
 
-    steps, expanded_count = _normalize_workout_steps(raw_steps)
+    steps, expanded_count = _normalize_workout_steps(
+        raw_steps, sport_type=summary["sport_type"]
+    )
     return {
         **summary,
         "step_count": len(steps),

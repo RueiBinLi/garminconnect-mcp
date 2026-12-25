@@ -55,6 +55,16 @@ class SyntheticClient:
         self.calls.append(("get_activity_typed_splits", (activity_id,), {}))
         return self._result()
 
+    def get_activity_exercise_sets(self, activity_id: str) -> Any:
+        self.calls.append(("get_activity_exercise_sets", (activity_id,), {}))
+        return self._result()
+
+    def set_activity_exercise_sets(
+        self, activity_id: str, payload: dict[str, Any]
+    ) -> Any:
+        self.calls.append(("set_activity_exercise_sets", (activity_id, payload), {}))
+        return self._result()
+
     def get_activity_details(
         self, activity_id: str, maxchart: int = 2000, maxpoly: int = 4000
     ) -> Any:
@@ -450,3 +460,179 @@ def test_aerobic_drift_uses_bounded_details_and_read_only_evidence() -> None:
         ("get_activity_splits", ("9000000018",), {}),
         ("get_activity_typed_splits", ("9000000018",), {}),
     ]
+
+
+def test_activities_by_date_supports_strength_and_all_sports() -> None:
+    client = SyntheticClient(
+        response=[
+            {
+                "activityId": 9000000101,
+                "startTimeLocal": "2030-04-02 07:00:00",
+                "activityType": {"typeKey": "strength_training"},
+                "activityName": "Push",
+                "duration": 3000,
+                "totalSets": 15,
+                "activeSets": 15,
+                "totalReps": 120,
+            },
+            {
+                "activityId": 9000000102,
+                "startTimeLocal": "2030-04-03 07:00:00",
+                "activityType": {"typeKey": "indoor_cardio"},
+                "activityName": "Cardio",
+                "duration": 1800,
+            },
+        ]
+    )
+
+    strength = provider(client).activities_by_date(
+        "2030-04-01", "2030-04-10", activity_type="strength_training"
+    )
+    assert [item["activity_id"] for item in strength] == ["9000000101"]
+    assert strength[0]["total_reps"] == 120
+    assert client.calls == [
+        (
+            "get_activities_by_date",
+            ("2030-04-01", "2030-04-10"),
+            {"activitytype": "fitness_equipment", "sortorder": "asc"},
+        )
+    ]
+
+    all_items = provider(client).activities_by_date("2030-04-01", "2030-04-10")
+    assert len(all_items) == 2
+    assert client.calls[-1][2]["activitytype"] is None
+
+    with pytest.raises(InvalidActivityRequestError):
+        provider(client).activities_by_date(
+            "2030-04-01", "2030-04-10", activity_type="   "
+        )
+    with pytest.raises(InvalidActivityRequestError):
+        provider(client).activities_by_date("2030-04-01", "2030-07-30")
+
+
+def test_activity_exercise_sets_reads_and_normalizes_grams_to_kg() -> None:
+    client = SyntheticClient(
+        response={
+            "activityId": 9000000201,
+            "exerciseSets": [
+                {
+                    "messageIndex": 0,
+                    "setType": "ACTIVE",
+                    "duration": 35.0,
+                    "repetitionCount": 8,
+                    "weight": 50000.0,
+                    "exercises": [
+                        {
+                            "category": "BENCH_PRESS",
+                            "name": "BARBELL_BENCH_PRESS",
+                            "probability": 100.0,
+                        }
+                    ],
+                }
+            ],
+        }
+    )
+
+    result = provider(client).activity_exercise_sets(9000000201)
+    assert result["activity_id"] == "9000000201"
+    assert result["total_volume_kg"] == 400.0
+    assert client.calls == [("get_activity_exercise_sets", ("9000000201",), {})]
+
+    not_found_client = SyntheticClient(error=GarminConnectNotFoundError("private"))
+    with pytest.raises(ActivityNotFoundError):
+        provider(not_found_client).activity_exercise_sets("9000000201")
+
+
+def test_update_activity_exercise_sets_verifies_then_puts_once_and_blocks_replay() -> (
+    None
+):
+    from garminconnect_mcp.strength import ExerciseSetUpdateItem
+
+    class ExerciseSetsUpdateClient:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, tuple[object, ...]]] = []
+
+        def get_activity_exercise_sets(self, activity_id: str) -> dict[str, object]:
+            self.calls.append(("get_activity_exercise_sets", (activity_id,)))
+            return {
+                "activityId": int(activity_id),
+                "exerciseSets": [
+                    {
+                        "messageIndex": 0,
+                        "setType": "ACTIVE",
+                        "repetitionCount": 5,
+                        "weight": 40000.0,
+                        "exercises": [
+                            {
+                                "category": "PUSH_UP",
+                                "name": "PUSH_UP",
+                                "probability": 50,
+                            }
+                        ],
+                    }
+                ],
+            }
+
+        def set_activity_exercise_sets(
+            self, activity_id: str, payload: dict[str, Any]
+        ) -> dict[str, object]:
+            self.calls.append(("set_activity_exercise_sets", (activity_id, payload)))
+            return payload
+
+    sets = [
+        ExerciseSetUpdateItem.model_validate(
+            {
+                "set_type": "active",
+                "category": "BENCH_PRESS",
+                "exercise_name": "BARBELL_BENCH_PRESS",
+                "repetition_count": 8,
+                "weight_kg": 60.0,
+                "duration_s": 35.0,
+            },
+            strict=True,
+        )
+    ]
+
+    client = ExerciseSetsUpdateClient()
+    result = GarminActivityProvider(
+        lambda: client  # type: ignore[arg-type]
+    ).update_activity_exercise_sets("9000000201", sets)
+
+    assert result["updated"] is True
+    assert result["previous_total_reps"] == 5
+    assert result["total_reps"] == 8
+    assert result["total_volume_kg"] == 480.0
+    assert [c[0] for c in client.calls] == [
+        "get_activity_exercise_sets",
+        "set_activity_exercise_sets",
+    ]
+
+    # Single-attempt replay guard check
+    class ReplayTransport:
+        def __init__(self) -> None:
+            self.http_attempts = 0
+            self.refreshes = 0
+
+        def _refresh_session(self) -> None:
+            self.refreshes += 1
+
+    class ReplayPutClient(ExerciseSetsUpdateClient):
+        def __init__(self) -> None:
+            super().__init__()
+            self.client = ReplayTransport()
+
+        def set_activity_exercise_sets(
+            self, activity_id: str, payload: dict[str, Any]
+        ) -> dict[str, object]:
+            self.client.http_attempts += 1
+            self.client._refresh_session()
+            self.client.http_attempts += 1
+            return {}
+
+    replay_client = ReplayPutClient()
+    with pytest.raises(ActivityAuthenticationError, match="authentication failed"):
+        GarminActivityProvider(
+            lambda: replay_client  # type: ignore[arg-type]
+        ).update_activity_exercise_sets("9000000201", sets)
+    assert replay_client.client.http_attempts == 1
+    assert replay_client.client.refreshes == 0

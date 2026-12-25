@@ -53,7 +53,8 @@ garminconnect-mcp/
 ├── src/garminconnect_mcp/weekly_scheduler.py # One-use weekly approval and execution
 ├── src/garminconnect_mcp/recovery.py # Pure recovery normalization and schemas
 ├── src/garminconnect_mcp/workouts.py # Pure workout normalization and schemas
-├── src/garminconnect_mcp/workout_builder.py # Strict pre-write model, aggregation, and serializer
+├── src/garminconnect_mcp/workout_builder.py # Strict pre-write running model, aggregation, and serializer
+├── src/garminconnect_mcp/strength.py # Offline exercise catalog, exerciseSets normalizer, strength workout builder/serializer
 ├── tests/test_server.py             # Synthetic unit tests with a fake Garmin client
 ├── tests/test_provider.py           # Synthetic activity provider/error tests
 ├── tests/test_activities.py         # Synthetic activity normalization tests
@@ -996,3 +997,38 @@ it should be extended rather than rewritten. The roadmap order remains suitable:
 
 The MCP dependency incompatibility was resolved in Milestone 1 with an upper
 bound rather than a framework migration.
+
+## Strength training, multi-sport, and body-composition extension
+
+The strength extension adds `src/garminconnect_mcp/strength.py` plus provider
+and MCP boundaries (bringing the registered tool inventory to 47 tools: 36
+read-only/offline tools auto-approved in `.codex/config.toml` and 11
+profile/write/delete tools requiring explicit prompt confirmation):
+
+- **Multi-sport date queries (`garmin_activities_by_date`)**: Bounded to 120
+  inclusive days. Requests for `strength` or `strength_training` query Garmin
+  with `activitytype="fitness_equipment"` and defensively post-filter normalized
+  activities via `activity_matches_type`. `NormalizedActivity` exposes compact
+  `total_sets`, `active_sets`, and `total_reps` fields when supplied.
+- **Exercise-set read and guarded replace-all update
+  (`garmin_activity_exercise_sets`, `garmin_update_activity_exercise_sets`)**:
+  Converts Garmin's gram-encoded set loads into `weight_kg`, computes per-set
+  and per-exercise `volume_kg` summaries, and discards raw velocity/ROM noise.
+  Updates validate the full ordered replacement list against Garmin's catalog
+  before constructing a client, preview current-vs-proposed summaries when
+  `confirmed=false`, and execute `Garmin.set_activity_exercise_sets` once under
+  the shared `_WRITE_GUARD` + HTTP-401 replay block when `confirmed=true`.
+- **Offline exercise catalog and strength workout builder
+  (`garmin_search_strength_exercises`, `garmin_preview_strength_workout`,
+  `garmin_create_strength_workout`,
+  `garmin_preview_create_and_schedule_strength_workout`,
+  `garmin_create_and_schedule_strength_workout`)**: Wraps
+  `garminconnect.exercises` (47 categories, 1,527 exercises) offline, enforces
+  strict Pydantic models with explicit `weight_kg`, `duration_s`, and `reps`
+  units, encodes target loads into Garmin's gram + `WEIGHT_UNIT_KILOGRAM`
+  structure, and shares the single-attempt upload/scheduling safeguards.
+- **Body composition (`garmin_body_composition`)**: Bounded to 120 inclusive
+  days, normalizing Garmin gram masses into `weight_kg`, `muscle_mass_kg`, and
+  `bone_mass_kg` while discarding account/sample identifiers.
+- **Cross-repo contract**: Shared schemas and iOS companion handoff details are
+  maintained in `docs/IOS_APP_HANDOFF.md`.

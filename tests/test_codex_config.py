@@ -10,12 +10,15 @@ from garminconnect_mcp import server
 EXPECTED_PROMPT_ONLY_TOOLS = {
     "garmin_profile",
     "garmin_create_running_workout",
+    "garmin_create_strength_workout",
     "garmin_schedule_existing_workout",
     "garmin_unschedule_existing_workout",
     "garmin_reschedule_existing_workout",
     "garmin_delete_workout",
     "garmin_create_and_schedule_running_workout",
+    "garmin_create_and_schedule_strength_workout",
     "garmin_schedule_weekly_running_plan",
+    "garmin_update_activity_exercise_sets",
 }
 
 REMOVED_FROM_MCP_TOOLS = {

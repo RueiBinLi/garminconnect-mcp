@@ -79,6 +79,24 @@ class FakeClient:
         self.calls.append(("get_body_battery", (startdate,), {}))
         return [{"date": startdate, "charged": 1, "bodyBatteryValuesArray": []}]
 
+    def get_body_composition(
+        self, startdate: str, enddate: str | None = None
+    ) -> dict[str, object]:
+        self.calls.append(("get_body_composition", (startdate, enddate), {}))
+        return {
+            "startDate": startdate,
+            "endDate": enddate,
+            "dateWeightList": [
+                {
+                    "calendarDate": startdate,
+                    "weight": 71500.0,
+                    "bodyFat": 15.0,
+                    "muscleMass": 34000.0,
+                }
+            ],
+            "totalAverage": {"weight": 71500.0, "bodyFat": 15.0},
+        }
+
     def get_stress_data(self, cdate: str) -> dict[str, object]:
         self.calls.append(("get_stress_data", (cdate,), {}))
         return {"calendarDate": cdate, "avgStressLevel": 1}
@@ -164,6 +182,34 @@ class FakeClient:
             "activityName": "Synthetic Run",
             "activityType": {"typeKey": "running"},
         }
+
+    def get_activity_exercise_sets(self, activity_id: str) -> dict[str, object]:
+        self.calls.append(("get_activity_exercise_sets", (activity_id,), {}))
+        return {
+            "activityId": int(activity_id),
+            "exerciseSets": [
+                {
+                    "messageIndex": 0,
+                    "setType": "ACTIVE",
+                    "duration": 35.0,
+                    "repetitionCount": 8,
+                    "weight": 60000.0,
+                    "exercises": [
+                        {
+                            "category": "BENCH_PRESS",
+                            "name": "BARBELL_BENCH_PRESS",
+                            "probability": 100.0,
+                        }
+                    ],
+                }
+            ],
+        }
+
+    def set_activity_exercise_sets(
+        self, activity_id: str, payload: dict[str, object]
+    ) -> dict[str, object]:
+        self.calls.append(("set_activity_exercise_sets", (activity_id, payload), {}))
+        return payload
 
     def get_workouts(self, start: int = 0, limit: int = 100) -> list[dict[str, object]]:
         self.calls.append(("get_workouts", (start, limit), {}))
@@ -2020,3 +2066,213 @@ def test_training_readiness_and_status_tools_return_normalized_results(
     assert status["date"] == "2026-05-20"
     assert status["available"] is True
     assert status["running_vo2_max"] == 52.0
+
+
+def test_strength_and_body_composition_read_and_offline_tools_through_mcp(
+    fake_client: FakeClient,
+) -> None:
+    strength_def = {
+        "name": "Push Day",
+        "steps": [
+            {
+                "step_type": "repeat",
+                "repeat_count": 3,
+                "steps": [
+                    {
+                        "step_type": "exercise",
+                        "category": "BENCH_PRESS",
+                        "exercise_name": "BARBELL_BENCH_PRESS",
+                        "duration": {"duration_type": "reps", "reps": 8},
+                        "weight_kg": 60.0,
+                    },
+                    {
+                        "step_type": "rest",
+                        "duration": {"duration_type": "time", "duration_s": 90},
+                    },
+                ],
+            }
+        ],
+    }
+
+    async def run_offline() -> tuple[Any, Any, Any, Any, Any]:
+        _, search = await server.mcp.call_tool(
+            "garmin_search_strength_exercises",
+            {"query": "bench press", "category": "BENCH_PRESS", "limit": 5},
+        )
+        _, preview = await server.mcp.call_tool(
+            "garmin_preview_strength_workout", {"definition": strength_def}
+        )
+        _, preview_sched = await server.mcp.call_tool(
+            "garmin_preview_create_and_schedule_strength_workout",
+            {"definition": strength_def, "scheduled_date": "2026-05-25"},
+        )
+        _, unconfirmed_create = await server.mcp.call_tool(
+            "garmin_create_strength_workout", {"definition": strength_def}
+        )
+        _, unconfirmed_both = await server.mcp.call_tool(
+            "garmin_create_and_schedule_strength_workout",
+            {"definition": strength_def, "scheduled_date": "2026-05-25"},
+        )
+        return (
+            search,
+            preview,
+            preview_sched,
+            unconfirmed_create,
+            unconfirmed_both,
+        )
+
+    (
+        search,
+        preview,
+        preview_sched,
+        unconfirmed_create,
+        unconfirmed_both,
+    ) = anyio.run(run_offline)
+    assert fake_client.calls == []
+    assert search["count"] >= 1
+    assert preview["status"] == "preview_only"
+    assert preview["aggregates"]["estimated_volume_kg"] == 1440.0
+    assert preview_sched["preview_only"] is True
+    assert unconfirmed_create["created"] is False
+    assert unconfirmed_both["created"] is False
+
+    async def run_reads() -> tuple[Any, Any, Any]:
+        _, by_date = await server.mcp.call_tool(
+            "garmin_activities_by_date",
+            {"start_date": "2026-05-01", "end_date": "2026-05-10"},
+        )
+        _, sets = await server.mcp.call_tool(
+            "garmin_activity_exercise_sets", {"activity_id": 123}
+        )
+        _, body_comp = await server.mcp.call_tool(
+            "garmin_body_composition",
+            {"start_date": "2026-05-01", "end_date": "2026-05-10"},
+        )
+        return by_date, sets, body_comp
+
+    by_date, sets, body_comp = anyio.run(run_reads)
+    assert by_date["count"] == 1
+    assert sets["total_volume_kg"] == 480.0
+    assert body_comp["entries"][0]["weight_kg"] == 71.5
+
+
+def test_strength_guarded_write_tools_through_mcp(
+    fake_client: FakeClient,
+) -> None:
+    strength_def = {
+        "name": "Leg Day",
+        "steps": [
+            {
+                "step_type": "exercise",
+                "category": "SQUAT",
+                "exercise_name": "BARBELL_BACK_SQUAT",
+                "duration": {"duration_type": "reps", "reps": 5},
+                "weight_kg": 100.0,
+            }
+        ],
+    }
+    new_sets = [
+        {
+            "set_type": "active",
+            "category": "BENCH_PRESS",
+            "exercise_name": "BARBELL_BENCH_PRESS",
+            "repetition_count": 10,
+            "weight_kg": 65.0,
+            "duration_s": 40.0,
+        }
+    ]
+
+    async def run_writes() -> tuple[Any, Any, Any, Any]:
+        _, created = await server.mcp.call_tool(
+            "garmin_create_strength_workout",
+            {"definition": strength_def, "confirmed": True},
+        )
+        _, created_sched = await server.mcp.call_tool(
+            "garmin_create_and_schedule_strength_workout",
+            {
+                "definition": strength_def,
+                "scheduled_date": "2026-05-25",
+                "confirmed": True,
+            },
+        )
+        _, sets_preview = await server.mcp.call_tool(
+            "garmin_update_activity_exercise_sets",
+            {"activity_id": "123", "sets": new_sets},
+        )
+        _, sets_updated = await server.mcp.call_tool(
+            "garmin_update_activity_exercise_sets",
+            {"activity_id": "123", "sets": new_sets, "confirmed": True},
+        )
+        return created, created_sched, sets_preview, sets_updated
+
+    created, created_sched, sets_preview, sets_updated = anyio.run(run_writes)
+    assert created["created"] is True
+    assert created["workout_id"] == "456"
+    assert created_sched["created"] is True
+    assert created_sched["scheduled"] is True
+    assert sets_preview["updated"] is False
+    assert sets_preview["current"]["total_volume_kg"] == 480.0
+    assert sets_preview["proposed"]["total_volume_kg"] == 650.0
+    assert sets_updated["updated"] is True
+    assert sets_updated["total_volume_kg"] == 650.0
+    called_methods = [call[0] for call in fake_client.calls]
+    assert called_methods.count("set_activity_exercise_sets") == 1
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "arguments"),
+    [
+        (
+            "garmin_activities_by_date",
+            {"start_date": "2026-05-01", "end_date": "2026-05-02", "extra": 1},
+        ),
+        (
+            "garmin_activity_exercise_sets",
+            {"activity_id": True},
+        ),
+        (
+            "garmin_body_composition",
+            {"start_date": "2026-5-1", "end_date": "2026-05-02"},
+        ),
+        (
+            "garmin_search_strength_exercises",
+            {"query": "bench", "limit": 999},
+        ),
+        (
+            "garmin_update_activity_exercise_sets",
+            {
+                "activity_id": "0123",
+                "sets": [
+                    {
+                        "set_type": "active",
+                        "category": "BENCH_PRESS",
+                        "repetition_count": 8,
+                    }
+                ],
+            },
+        ),
+        (
+            "garmin_update_activity_exercise_sets",
+            {
+                "activity_id": "123",
+                "sets": [
+                    {
+                        "set_type": "active",
+                        "category": "BENCH_PRESS",
+                        "repetition_count": 8,
+                    }
+                ],
+                "confirmed": "true",
+            },
+        ),
+    ],
+)
+def test_strength_tools_reject_invalid_arguments_before_client(
+    fake_client: FakeClient, tool_name: str, arguments: dict[str, object]
+) -> None:
+    async def call_invalid() -> None:
+        await server.mcp.call_tool(tool_name, arguments)
+
+    with pytest.raises(ToolError):
+        anyio.run(call_invalid)
+    assert fake_client.calls == []

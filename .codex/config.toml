@@ -32,6 +32,9 @@ approval_mode = "auto"
 [mcp_servers.garmin.tools.garmin_body_battery]
 approval_mode = "auto"
 
+[mcp_servers.garmin.tools.garmin_body_composition]
+approval_mode = "auto"
+
 [mcp_servers.garmin.tools.garmin_stress]
 approval_mode = "auto"
 
@@ -60,6 +63,12 @@ approval_mode = "auto"
 approval_mode = "auto"
 
 [mcp_servers.garmin.tools.garmin_activity_aerobic_drift]
+approval_mode = "auto"
+
+[mcp_servers.garmin.tools.garmin_activities_by_date]
+approval_mode = "auto"
+
+[mcp_servers.garmin.tools.garmin_activity_exercise_sets]
 approval_mode = "auto"
 
 [mcp_servers.garmin.tools.garmin_running_activities_by_date]
@@ -93,6 +102,15 @@ approval_mode = "auto"
 approval_mode = "auto"
 
 [mcp_servers.garmin.tools.garmin_preview_create_and_schedule_running_workout]
+approval_mode = "auto"
+
+[mcp_servers.garmin.tools.garmin_search_strength_exercises]
+approval_mode = "auto"
+
+[mcp_servers.garmin.tools.garmin_preview_strength_workout]
+approval_mode = "auto"
+
+[mcp_servers.garmin.tools.garmin_preview_create_and_schedule_strength_workout]
 approval_mode = "auto"
 
 [mcp_servers.garmin.tools.garmin_preview_weekly_running_plan]
