@@ -46,7 +46,7 @@ class SyntheticRecoveryClient:
         return self._result("get_hrv_data_range", start, end)
 
     def get_body_battery(self, day: str, end: str | None = None) -> Any:
-        return self._result("get_body_battery", day)
+        return self._result("get_body_battery", day, end)
 
     def get_stress_data(self, day: str) -> Any:
         return self._result("get_stress_data", day)
@@ -69,7 +69,10 @@ def test_recovery_provider_dispatches_each_read_only_endpoint() -> None:
         client = SyntheticRecoveryClient(response=response)
         result = getattr(provider(client), method_name)("2030-04-12")
         assert result["date"] == "2030-04-12"
-        assert client.calls == [(endpoint, ("2030-04-12",))]
+        expected_args = (
+            ("2030-04-12", None) if endpoint == "get_body_battery" else ("2030-04-12",)
+        )
+        assert client.calls == [(endpoint, expected_args)]
 
 
 @pytest.mark.parametrize("invalid", ["", "2030-4-12", "2030-02-30", "tomorrow"])
@@ -128,3 +131,118 @@ def test_recovery_provider_preserves_malformed_response_category() -> None:
         provider(SyntheticRecoveryClient(response={"unexpected": 1})).stress(
             "2030-04-12"
         )
+
+
+def test_recovery_summary_combines_range_and_daily_endpoints_with_coverage() -> None:
+    class MultiDayRecoveryClient(SyntheticRecoveryClient):
+        def get_hrv_data_range(self, start: str, end: str) -> Any:
+            self.calls.append(("get_hrv_data_range", (start, end)))
+            return {
+                "hrvSummaries": [
+                    {
+                        "calendarDate": "2030-04-01",
+                        "weeklyAvg": 55,
+                        "lastNightAvg": 58,
+                        "lastNight5MinHigh": 72,
+                        "status": "BALANCED",
+                    }
+                ]
+            }
+
+        def get_body_battery(self, day: str, end: str | None = None) -> Any:
+            self.calls.append(("get_body_battery", (day, end)))
+            return [
+                {
+                    "date": "2030-04-01",
+                    "charged": 60,
+                    "drained": 45,
+                    "bodyBatteryValuesArray": [[1, 80], [2, 35], [3, 50]],
+                }
+            ]
+
+        def get_stats(self, day: str) -> Any:
+            self.calls.append(("get_stats", (day,)))
+            if day == "2030-04-01":
+                return {
+                    "calendarDate": day,
+                    "totalSteps": 9000,
+                    "restingHeartRate": 48,
+                    "minHeartRate": 44,
+                    "maxHeartRate": 140,
+                    "averageStressLevel": 24,
+                    "maxStressLevel": 68,
+                }
+            return {
+                "calendarDate": day,
+                "bodyBatteryHighestValue": 75,
+                "bodyBatteryLowestValue": 30,
+            }
+
+        def get_sleep_data(self, day: str) -> Any:
+            self.calls.append(("get_sleep_data", (day,)))
+            if day == "2030-04-01":
+                return {
+                    "dailySleepDTO": {
+                        "sleepTimeSeconds": 27000,
+                        "deepSleepSeconds": 5400,
+                        "lightSleepSeconds": 16200,
+                        "remSleepSeconds": 5400,
+                        "awakeSleepSeconds": 600,
+                        "sleepScores": {
+                            "overall": {"value": 84, "qualifierKey": "GOOD"}
+                        },
+                    }
+                }
+            return {"dailySleepDTO": None}
+
+    client = MultiDayRecoveryClient()
+    result = provider(client).recovery_summary("2030-04-01", "2030-04-02")
+
+    assert result["start_date"] == "2030-04-01"
+    assert result["end_date"] == "2030-04-02"
+    assert result["inclusive"] is True
+    assert result["day_count"] == 2
+    assert result["coverage"] == {
+        "sleep_available_days": 1,
+        "hrv_available_days": 1,
+        "resting_heart_rate_available_days": 1,
+        "body_battery_available_days": 2,
+        "stress_available_days": 1,
+    }
+    first, second = result["days"]
+    assert first["resting_heart_rate_bpm"] == 48.0
+    assert first["total_sleep_duration_s"] == 27000.0
+    assert first["sleep_score"] == 84.0
+    assert first["hrv_last_night_average_ms"] == 58.0
+    assert first["body_battery_highest_native"] == 80.0
+    assert first["body_battery_latest_native"] == 50.0
+    assert first["average_stress_native"] == 24.0
+    assert second["hrv_last_night_average_ms"] is None
+    assert second["total_sleep_duration_s"] is None
+    assert second["body_battery_highest_native"] == 75.0
+    assert second["body_battery_latest_native"] is None
+    assert client.calls == [
+        ("get_hrv_data_range", ("2030-04-01", "2030-04-02")),
+        ("get_body_battery", ("2030-04-01", "2030-04-02")),
+        ("get_stats", ("2030-04-01",)),
+        ("get_sleep_data", ("2030-04-01",)),
+        ("get_stats", ("2030-04-02",)),
+        ("get_sleep_data", ("2030-04-02",)),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [
+        ("2030-04-15", "2030-04-14"),
+        ("2030-04-01", "2030-04-15"),
+        ("2030-4-01", "2030-04-02"),
+    ],
+)
+def test_recovery_summary_rejects_invalid_ranges_before_call(
+    start: str, end: str
+) -> None:
+    client = SyntheticRecoveryClient()
+    with pytest.raises(InvalidRecoveryRequestError):
+        provider(client).recovery_summary(start, end)
+    assert client.calls == []

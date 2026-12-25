@@ -2,10 +2,15 @@ from __future__ import annotations
 
 import pytest
 
+from garminconnect_mcp.workout_builder import (
+    WorkoutDefinition,
+    serialize_running_workout,
+)
 from garminconnect_mcp.workouts import (
     MalformedWorkoutResponseError,
     normalize_scheduled_workout,
     normalize_workout,
+    normalize_workout_detail,
     scheduled_workout_items,
     workout_is_running,
     workout_items,
@@ -186,3 +191,137 @@ def test_running_filter_requires_known_running_sport() -> None:
         )
         is False
     )
+
+
+def test_workout_detail_round_trips_serialized_steps_and_strips_private_fields() -> (
+    None
+):
+    definition = WorkoutDefinition.model_validate(
+        {
+            "name": "Synthetic Interval Detail",
+            "description": "4x400m with HR recovery",
+            "steps": [
+                {
+                    "step_type": "warmup",
+                    "duration": {"duration_type": "time", "duration_s": 600},
+                },
+                {
+                    "step_type": "repeat",
+                    "repeat_count": 4,
+                    "steps": [
+                        {
+                            "step_type": "run",
+                            "duration": {
+                                "duration_type": "distance",
+                                "distance_m": 400,
+                            },
+                            "target": {
+                                "target_type": "pace_range",
+                                "minimum_pace_s_per_km": 270,
+                                "maximum_pace_s_per_km": 285,
+                            },
+                        },
+                        {
+                            "step_type": "recovery",
+                            "duration": {"duration_type": "time", "duration_s": 90},
+                            "target": {
+                                "target_type": "heart_rate_range",
+                                "minimum_heart_rate_bpm": 120,
+                                "maximum_heart_rate_bpm": 138,
+                            },
+                        },
+                    ],
+                },
+                {
+                    "step_type": "cooldown",
+                    "duration": {"duration_type": "open"},
+                },
+            ],
+        },
+        strict=True,
+    )
+    raw = {
+        **serialize_running_workout(definition),
+        "workoutId": 8100000077,
+        "ownerId": 999999,
+        "url": "https://private.invalid/workout",
+    }
+
+    detail = normalize_workout_detail(raw)
+
+    assert detail["workout_id"] == "8100000077"
+    assert detail["name"] == "Synthetic Interval Detail"
+    assert detail["step_count"] == 3
+    assert detail["expanded_step_count"] == 10
+    assert detail["steps"][0] == {
+        "step_order": 1,
+        "step_type": "warmup",
+        "duration": {"duration_type": "time", "duration_s": 600.0},
+        "target": {"target_type": "none"},
+    }
+    repeat_step = detail["steps"][1]
+    assert repeat_step["step_type"] == "repeat"
+    assert repeat_step["repeat_count"] == 4
+    assert repeat_step["steps"][0]["step_type"] == "run"
+    assert repeat_step["steps"][0]["duration"] == {
+        "duration_type": "distance",
+        "distance_m": 400.0,
+    }
+    assert repeat_step["steps"][0]["target"] == {
+        "target_type": "pace_range",
+        "minimum_pace_s_per_km": 270.0,
+        "maximum_pace_s_per_km": 285.0,
+    }
+    assert repeat_step["steps"][1]["target"] == {
+        "target_type": "heart_rate_range",
+        "minimum_heart_rate_bpm": 120,
+        "maximum_heart_rate_bpm": 138,
+    }
+    assert detail["steps"][2]["duration"] == {"duration_type": "open"}
+    rendered = repr(detail).casefold()
+    assert "owner" not in rendered
+    assert "url" not in rendered
+
+
+def test_workout_detail_supports_hr_zone_number_and_rejects_malformed_segments() -> (
+    None
+):
+    detail = normalize_workout_detail(
+        {
+            "workoutId": 8100000078,
+            "workoutName": "Zone 2 Run",
+            "sportType": {"sportTypeKey": "running"},
+            "workoutSegments": [
+                {
+                    "workoutSteps": [
+                        {
+                            "stepOrder": 1,
+                            "stepType": {"stepTypeKey": "interval"},
+                            "endCondition": {"conditionTypeKey": "time"},
+                            "endConditionValue": 1800,
+                            "targetType": {"workoutTargetTypeKey": "heart.rate.zone"},
+                            "zoneNumber": 2,
+                            "description": "Stay relaxed",
+                        }
+                    ]
+                }
+            ],
+        }
+    )
+    assert detail["steps"] == [
+        {
+            "step_order": 1,
+            "step_type": "run",
+            "duration": {"duration_type": "time", "duration_s": 1800.0},
+            "target": {"target_type": "heart_rate_zone", "zone_number": 2},
+            "description": "Stay relaxed",
+        }
+    ]
+
+    with pytest.raises(MalformedWorkoutResponseError, match="segments"):
+        normalize_workout_detail(
+            {
+                "workoutId": 8100000079,
+                "workoutSegments": "invalid",
+            }
+        )

@@ -23,6 +23,14 @@ class NormalizedScheduledWorkout(NormalizedWorkout):
     scheduled_date: str | None
 
 
+class NormalizedWorkoutDetail(NormalizedWorkout):
+    """Compact saved-workout detail including normalized structured steps."""
+
+    step_count: int
+    expanded_step_count: int
+    steps: list[dict[str, Any]]
+
+
 class MalformedWorkoutResponseError(RuntimeError):
     """Raised when Garmin returns an unexpected workout response shape."""
 
@@ -219,4 +227,196 @@ def workout_is_running(workout: NormalizedWorkout) -> bool:
     return sport_type is not None and sport_type.casefold() in {
         "running",
         "trail_running",
+    }
+
+
+_STEP_TYPE_ALIASES = {
+    "warmup": "warmup",
+    "cooldown": "cooldown",
+    "interval": "run",
+    "run": "run",
+    "recovery": "recovery",
+    "rest": "rest",
+    "repeat": "repeat",
+}
+_MAX_WORKOUT_DETAIL_DEPTH = 10
+
+
+def _positive_int(value: Any) -> int | None:
+    number = _number(value)
+    if number is None or number <= 0 or not number.is_integer():
+        return None
+    return int(number)
+
+
+def _int_or_float(value: float) -> int | float:
+    return int(value) if value.is_integer() else round(value, 2)
+
+
+def _normalize_step_duration(step: dict[str, Any]) -> dict[str, Any]:
+    condition = step.get("endCondition")
+    condition_key = (
+        _text(_first_present(condition, ("conditionTypeKey", "key")))
+        if isinstance(condition, dict)
+        else _text(condition)
+    )
+    normalized_key = (condition_key or "").casefold()
+    value = _number(step.get("endConditionValue"))
+
+    if normalized_key == "time":
+        return {"duration_type": "time", "duration_s": value}
+    if normalized_key == "distance":
+        return {"duration_type": "distance", "distance_m": value}
+    if normalized_key in {"lap.button", "open"}:
+        return {"duration_type": "open"}
+    if normalized_key:
+        result: dict[str, Any] = {"duration_type": normalized_key}
+        if value is not None:
+            result["value"] = value
+        return result
+    return {"duration_type": "unknown"}
+
+
+def _normalize_step_target(step: dict[str, Any]) -> dict[str, Any]:
+    target = step.get("targetType")
+    target_key = (
+        _text(_first_present(target, ("workoutTargetTypeKey", "key")))
+        if isinstance(target, dict)
+        else _text(target)
+    )
+    normalized_key = (target_key or "").casefold()
+    val_one = _number(step.get("targetValueOne"))
+    val_two = _number(step.get("targetValueTwo"))
+    zone_number = _positive_int(step.get("zoneNumber"))
+
+    if not normalized_key or normalized_key == "no.target":
+        return {"target_type": "none"}
+
+    if normalized_key == "heart.rate.zone":
+        if val_one is not None and val_two is not None and val_one > 0 and val_two > 0:
+            low, high = min(val_one, val_two), max(val_one, val_two)
+            return {
+                "target_type": "heart_rate_range",
+                "minimum_heart_rate_bpm": _int_or_float(low),
+                "maximum_heart_rate_bpm": _int_or_float(high),
+            }
+        if zone_number is not None:
+            return {"target_type": "heart_rate_zone", "zone_number": zone_number}
+        return {"target_type": "heart_rate_zone"}
+
+    if normalized_key in {"pace.zone", "speed.zone"}:
+        if val_one is not None and val_two is not None and val_one > 0 and val_two > 0:
+            slow_mps, fast_mps = min(val_one, val_two), max(val_one, val_two)
+            return {
+                "target_type": "pace_range",
+                "minimum_pace_s_per_km": round(1000.0 / fast_mps, 2),
+                "maximum_pace_s_per_km": round(1000.0 / slow_mps, 2),
+            }
+        if zone_number is not None:
+            return {"target_type": "pace_zone", "zone_number": zone_number}
+        return {"target_type": "pace_zone"}
+
+    result: dict[str, Any] = {"target_type": normalized_key}
+    if val_one is not None:
+        result["value_one"] = val_one
+    if val_two is not None:
+        result["value_two"] = val_two
+    if zone_number is not None:
+        result["zone_number"] = zone_number
+    return result
+
+
+def _normalize_workout_steps(
+    raw_steps: Any, *, depth: int = 0
+) -> tuple[list[dict[str, Any]], int]:
+    if depth > _MAX_WORKOUT_DETAIL_DEPTH:
+        raise MalformedWorkoutResponseError(
+            "Garmin returned workout steps exceeding supported nesting depth"
+        )
+    if not isinstance(raw_steps, list) or any(
+        not isinstance(step, dict) for step in raw_steps
+    ):
+        raise MalformedWorkoutResponseError("Garmin returned malformed workout steps")
+
+    normalized: list[dict[str, Any]] = []
+    expanded_count = 0
+    for index, step in enumerate(raw_steps, start=1):
+        step_order = _positive_int(step.get("stepOrder")) or index
+        raw_step_type = step.get("stepType")
+        step_type_key = (
+            _text(_first_present(raw_step_type, ("stepTypeKey", "key")))
+            if isinstance(raw_step_type, dict)
+            else _text(raw_step_type)
+        )
+        normalized_type = _STEP_TYPE_ALIASES.get(
+            (step_type_key or "").casefold(),
+            (step_type_key or "unknown").casefold(),
+        )
+        nested = step.get("workoutSteps")
+        is_repeat = (
+            normalized_type == "repeat"
+            or step.get("type") == "RepeatGroupDTO"
+            or isinstance(nested, list)
+        )
+        if is_repeat:
+            repeat_count = _positive_int(
+                _first_present(step, ("numberOfIterations", "endConditionValue"))
+            )
+            child_steps, child_expanded = _normalize_workout_steps(
+                nested if nested is not None else [], depth=depth + 1
+            )
+            expanded_count += child_expanded * (repeat_count or 1)
+            normalized.append(
+                {
+                    "step_order": step_order,
+                    "step_type": "repeat",
+                    "repeat_count": repeat_count,
+                    "steps": child_steps,
+                }
+            )
+            continue
+
+        item: dict[str, Any] = {
+            "step_order": step_order,
+            "step_type": normalized_type,
+            "duration": _normalize_step_duration(step),
+            "target": _normalize_step_target(step),
+        }
+        note = _text(step.get("description"))
+        if note is not None:
+            item["description"] = note
+        normalized.append(item)
+        expanded_count += 1
+
+    return normalized, expanded_count
+
+
+def normalize_workout_detail(raw: Any) -> NormalizedWorkoutDetail:
+    """Normalize one saved Garmin workout and its structured steps."""
+    summary = normalize_workout(raw)
+    segments = raw.get("workoutSegments")
+    raw_steps: list[dict[str, Any]] = []
+    if segments is not None:
+        if not isinstance(segments, list) or any(
+            not isinstance(segment, dict) for segment in segments
+        ):
+            raise MalformedWorkoutResponseError(
+                "Garmin returned malformed workout segments"
+            )
+        for segment in segments:
+            segment_steps = segment.get("workoutSteps")
+            if segment_steps is None:
+                continue
+            if not isinstance(segment_steps, list):
+                raise MalformedWorkoutResponseError(
+                    "Garmin returned malformed workout steps"
+                )
+            raw_steps.extend(segment_steps)
+
+    steps, expanded_count = _normalize_workout_steps(raw_steps)
+    return {
+        **summary,
+        "step_count": len(steps),
+        "expanded_step_count": expanded_count,
+        "steps": steps,
     }

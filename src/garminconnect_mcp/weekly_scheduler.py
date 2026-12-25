@@ -28,9 +28,9 @@ from .provider import (
     validate_workout_date,
 )
 from .workout_builder import WorkoutDefinition, aggregate_workout
-from .workouts import NormalizedScheduledWorkout
+from .workouts import NormalizedScheduledWorkout, workout_is_running
 
-APPROVAL_TTL_S = 15 * 60
+APPROVAL_TTL_S = 60 * 60
 MAX_PENDING_APPROVALS = 32
 _TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_-]{32,128}")
 _FINGERPRINT_PATTERN = re.compile(r"sha256:[0-9a-f]{64}")
@@ -77,6 +77,7 @@ class _Approval:
     fingerprint: str
     proposal: dict[str, Any]
     calendar_snapshot: tuple[dict[str, Any], ...]
+    occupied_dates: frozenset[str]
     expires_at: float
 
 
@@ -109,6 +110,7 @@ def _calendar_snapshot(
             "estimated_distance_m": item["estimated_distance_m"],
         }
         for item in scheduled
+        if workout_is_running(item)
     ]
     compact.sort(
         key=lambda item: (
@@ -143,16 +145,28 @@ class ApprovalStore:
         fingerprint: str,
         proposal: dict[str, Any],
         calendar_snapshot: tuple[dict[str, Any], ...],
+        *,
+        occupied_dates: frozenset[str] | None = None,
     ) -> str:
         with self._lock:
             self._prune()
             token = self._token_factory()
             if _TOKEN_PATTERN.fullmatch(token) is None or token in self._items:
                 raise RuntimeError("Approval token generation failed")
+            known_dates = (
+                occupied_dates
+                if occupied_dates is not None
+                else frozenset(
+                    item["date"]
+                    for item in calendar_snapshot
+                    if item.get("date") is not None
+                )
+            )
             self._items[token] = _Approval(
                 fingerprint=fingerprint,
                 proposal=copy.deepcopy(proposal),
                 calendar_snapshot=copy.deepcopy(calendar_snapshot),
+                occupied_dates=known_dates,
                 expires_at=self._now() + APPROVAL_TTL_S,
             )
             while len(self._items) > MAX_PENDING_APPROVALS:
@@ -222,7 +236,9 @@ class WeeklyPlanSchedulingService:
         self._approval_store = approval_store
 
     def preview(
-        self, week_start: Any, constraints: ProposalConstraints | dict[str, Any]
+        self,
+        week_start: Any,
+        constraints: ProposalConstraints | dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         monday, normalized = validate_proposal_request(week_start, constraints)
         proposal, scheduled = self._proposal_service().propose_with_calendar_snapshot(
@@ -234,8 +250,16 @@ class WeeklyPlanSchedulingService:
             "intended_garmin_writes": intended_writes,
         }
         fingerprint = proposal_fingerprint(approval_material)
+        occupied_dates = frozenset(
+            item["scheduled_date"]
+            for item in scheduled
+            if item["scheduled_date"] is not None
+        )
         token = self._approval_store.put(
-            fingerprint, proposal, _calendar_snapshot(scheduled)
+            fingerprint,
+            proposal,
+            _calendar_snapshot(scheduled),
+            occupied_dates=occupied_dates,
         )
         return {
             **proposal,
@@ -291,18 +315,22 @@ class WeeklyPlanSchedulingService:
             week_start, week_end
         )
         fresh_snapshot = _calendar_snapshot(fresh_calendar)
+        proposed_dates = {item["date"] for item in sessions}
+        fresh_occupied_dates = {
+            item["scheduled_date"]
+            for item in fresh_calendar
+            if item["scheduled_date"] is not None
+        }
+        new_dates = fresh_occupied_dates - set(approval.occupied_dates)
+        if proposed_dates & new_dates:
+            raise WeeklyPlanConflictError(
+                "The Garmin calendar now conflicts with an approved session; "
+                "generate and approve a new preview"
+            )
         if fresh_snapshot != approval.calendar_snapshot:
-            proposed_dates = {item["date"] for item in sessions}
-            previous_dates = {item["date"] for item in approval.calendar_snapshot}
-            new_dates = {item["date"] for item in fresh_snapshot} - previous_dates
-            if proposed_dates & new_dates:
-                raise WeeklyPlanConflictError(
-                    "The Garmin calendar now conflicts with an approved session; "
-                    "generate and approve a new preview"
-                )
             raise StaleWeeklyPlanError(
-                "The Garmin calendar changed after preview; generate and approve "
-                "a new preview"
+                "The Garmin running calendar changed after preview; generate and "
+                "approve a new preview"
             )
 
         results: list[dict[str, Any]] = []

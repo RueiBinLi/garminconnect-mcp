@@ -55,9 +55,11 @@ class SyntheticClient:
         upload_response: Any = None,
         schedule_response: Any = None,
         scheduled_lookup_response: Any = None,
+        workout_detail_response: Any = None,
         error: Exception | None = None,
         upload_error: Exception | None = None,
         write_error: Exception | None = None,
+        unschedule_error: Exception | None = None,
     ) -> None:
         self.saved_response = [] if saved_response is None else saved_response
         self.my_workouts_response = (
@@ -93,9 +95,35 @@ class SyntheticClient:
             if scheduled_lookup_response is None
             else scheduled_lookup_response
         )
+        self.workout_detail_response = (
+            {
+                "workoutId": 8100000099,
+                "workoutName": "Synthetic Detail Run",
+                "sportType": {"sportTypeKey": "running"},
+                "estimatedDurationInSecs": 1200,
+                "workoutSegments": [
+                    {
+                        "workoutSteps": [
+                            {
+                                "stepOrder": 1,
+                                "stepType": {"stepTypeKey": "interval"},
+                                "endCondition": {"conditionTypeKey": "time"},
+                                "endConditionValue": 1200,
+                                "targetType": {"workoutTargetTypeKey": "no.target"},
+                            }
+                        ]
+                    }
+                ],
+                "ownerId": 12345,
+                "url": "https://private.invalid/workout",
+            }
+            if workout_detail_response is None
+            else workout_detail_response
+        )
         self.error = error
         self.upload_error = upload_error
         self.write_error = write_error
+        self.unschedule_error = unschedule_error
         self.calls: list[tuple[str, tuple[object, ...]]] = []
 
     def upload_workout(self, workout_json: object) -> Any:
@@ -129,6 +157,11 @@ class SyntheticClient:
         self._raise()
         return self.scheduled_lookup_response
 
+    def get_workout_by_id(self, workout_id: str) -> Any:
+        self.calls.append(("get_workout_by_id", (workout_id,)))
+        self._raise()
+        return self.workout_detail_response
+
     def schedule_workout(self, workout_id: str, date_str: str) -> Any:
         self.calls.append(("schedule_workout", (workout_id, date_str)))
         if self.write_error is not None:
@@ -137,6 +170,14 @@ class SyntheticClient:
 
     def unschedule_workout(self, scheduled_workout_id: str) -> Any:
         self.calls.append(("unschedule_workout", (scheduled_workout_id,)))
+        if self.unschedule_error is not None:
+            raise self.unschedule_error
+        if self.write_error is not None:
+            raise self.write_error
+        return {}
+
+    def delete_workout(self, workout_id: str) -> Any:
+        self.calls.append(("delete_workout", (workout_id,)))
         if self.write_error is not None:
             raise self.write_error
         return {}
@@ -152,13 +193,16 @@ def test_installed_write_wrappers_match_audited_single_call_source() -> None:
     schedule_source = inspect.getsource(Garmin.schedule_workout)
     unschedule_source = inspect.getsource(Garmin.unschedule_workout)
     upload_source = inspect.getsource(Garmin.upload_workout)
+    delete_source = inspect.getsource(Garmin.delete_workout)
 
     assert upload_source.count("self.client.post(") == 1
     assert schedule_source.count("self.client.post(") == 1
     assert unschedule_source.count("self.client.delete(") == 1
+    assert delete_source.count("self.client.delete(") == 1
     assert "connectapi(" not in upload_source
     assert "connectapi(" not in schedule_source
     assert "connectapi(" not in unschedule_source
+    assert "connectapi(" not in delete_source
 
 
 def creation_definition() -> WorkoutDefinition:
@@ -1125,3 +1169,155 @@ def test_unschedule_uncertain_failure_is_not_retried_or_rolled_back() -> None:
         "get_scheduled_workout_by_id",
         "unschedule_workout",
     ]
+
+
+def test_workout_detail_returns_compact_steps_and_maps_not_found() -> None:
+    client = SyntheticClient()
+    detail = provider(client).workout_detail("8100000099")
+
+    assert detail["workout_id"] == "8100000099"
+    assert detail["name"] == "Synthetic Detail Run"
+    assert detail["step_count"] == 1
+    assert detail["steps"][0]["step_type"] == "run"
+    assert "owner" not in repr(detail).casefold()
+    assert "url" not in repr(detail).casefold()
+    assert client.calls == [("get_workout_by_id", ("8100000099",))]
+
+    missing = SyntheticClient(error=GarminConnectNotFoundError("private missing"))
+    with pytest.raises(WorkoutNotFoundError, match="workout was not found"):
+        provider(missing).workout_detail("8100000099")
+
+
+def test_reschedule_preview_and_safe_move_schedules_new_before_unscheduling_old() -> (
+    None
+):
+    client = SyntheticClient(
+        schedule_response={
+            "workoutScheduleId": 8300000105,
+            "calendarDate": "2030-06-17",
+            "workout": saved(8100000099),
+        }
+    )
+
+    preview = provider(client).preview_reschedule_existing_workout(
+        "8300000099", "2030-06-17"
+    )
+    assert preview["rescheduled"] is False
+    assert preview["already_on_target_date"] is False
+    assert preview["previous_scheduled_date"] == "2030-06-15"
+    assert preview["new_scheduled_date"] == "2030-06-17"
+    assert [call[0] for call in client.calls] == [
+        "get_scheduled_workout_by_id",
+        "get_scheduled_workouts",
+    ]
+
+    client.calls.clear()
+    moved = provider(client).reschedule_existing_workout("8300000099", "2030-06-17")
+    assert moved["rescheduled"] is True
+    assert moved["partial_failure"] is False
+    assert moved["previous_scheduled_workout_id"] == "8300000099"
+    assert moved["new_scheduled_workout_id"] == "8300000105"
+    assert moved["workout_deleted"] is False
+    assert [call[0] for call in client.calls] == [
+        "get_scheduled_workout_by_id",
+        "get_scheduled_workouts",
+        "schedule_workout",
+        "unschedule_workout",
+    ]
+
+
+def test_reschedule_same_date_is_idempotent_without_writes() -> None:
+    client = SyntheticClient()
+    result = provider(client).reschedule_existing_workout("8300000099", "2030-06-15")
+
+    assert result["rescheduled"] is False
+    assert result["already_on_target_date"] is True
+    assert result["partial_failure"] is False
+    assert client.calls == [("get_scheduled_workout_by_id", ("8300000099",))]
+
+
+def test_reschedule_failure_on_new_date_preserves_old_assignment() -> None:
+    client = SyntheticClient(
+        write_error=GarminConnectConnectionError("private schedule failure")
+    )
+
+    with pytest.raises(WorkoutUncertainResultError):
+        provider(client).reschedule_existing_workout("8300000099", "2030-06-17")
+
+    assert [call[0] for call in client.calls] == [
+        "get_scheduled_workout_by_id",
+        "get_scheduled_workouts",
+        "schedule_workout",
+    ]
+
+
+def test_reschedule_partial_failure_on_old_removal_reports_both_ids() -> None:
+    client = SyntheticClient(
+        schedule_response={
+            "workoutScheduleId": 8300000105,
+            "calendarDate": "2030-06-17",
+            "workout": saved(8100000099),
+        },
+        unschedule_error=GarminConnectConnectionError("private unschedule fail"),
+    )
+
+    result = provider(client).reschedule_existing_workout("8300000099", "2030-06-17")
+
+    assert result["rescheduled"] is False
+    assert result["partial_failure"] is True
+    assert result["new_scheduled_workout_id"] == "8300000105"
+    assert result["previous_scheduled_workout_id"] == "8300000099"
+    assert "private" not in repr(result).casefold()
+
+
+def test_delete_workout_reads_detail_then_deletes_once() -> None:
+    client = SyntheticClient()
+    result = provider(client).delete_workout("8100000099")
+
+    assert result == {
+        "deleted": True,
+        "workout_id": "8100000099",
+        "name": "Synthetic Detail Run",
+        "sport_type": "running",
+        "message": "Exactly one saved Garmin workout template was deleted.",
+    }
+    assert client.calls == [
+        ("get_workout_by_id", ("8100000099",)),
+        ("delete_workout", ("8100000099",)),
+    ]
+
+
+def test_delete_workout_blocks_http_401_replay() -> None:
+    class ReplayTransport:
+        def __init__(self) -> None:
+            self.http_attempts = 0
+            self.refreshes = 0
+
+        def _refresh_session(self) -> None:
+            self.refreshes += 1
+
+    class ReplayDeleteClient:
+        def __init__(self) -> None:
+            self.client = ReplayTransport()
+
+        def get_workout_by_id(self, workout_id: str) -> dict[str, object]:
+            return {
+                "workoutId": workout_id,
+                "workoutName": "Synthetic Replay Delete",
+                "sportType": {"sportTypeKey": "running"},
+            }
+
+        def delete_workout(self, workout_id: str) -> object:
+            self.client.http_attempts += 1
+            self.client._refresh_session()
+            self.client.http_attempts += 1
+            return {}
+
+    client = ReplayDeleteClient()
+    with pytest.raises(WorkoutAuthenticationError, match="authentication failed"):
+        GarminWorkoutProvider(
+            lambda: client  # type: ignore[arg-type]
+        ).delete_workout("8100000099")
+
+    assert client.client.http_attempts == 1
+    assert client.client.refreshes == 0

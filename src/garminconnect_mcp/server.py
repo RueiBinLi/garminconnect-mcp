@@ -235,12 +235,9 @@ def garmin_connection_status() -> dict[str, bool]:
     return {"ok": True}
 
 
-@mcp.tool()
 def garmin_ping() -> dict[str, bool]:
-    """Check Garmin Connect login and refresh expiring tokens without personal data."""
-    client = _client()
-    ensure_session_ready(client)
-    return {"ok": True}
+    """Compatibility alias for garmin_connection_status (not exposed on MCP)."""
+    return garmin_connection_status()
 
 
 @mcp.tool()
@@ -249,6 +246,24 @@ def garmin_profile() -> dict[str, Any]:
     profile = _call("get_user_profile")
     full_name = _call("get_full_name")
     return {"full_name": full_name, "profile": profile}
+
+
+@mcp.tool()
+def garmin_recovery_summary(
+    start_date: StrictStr, end_date: StrictStr
+) -> dict[str, Any]:
+    """Get compact daily recovery metrics across an inclusive range of up to 14 days.
+
+    Combines normalized daily sleep, HRV, resting/min/max heart rate, Body
+    Battery, stress, and step counts in one read-only tool call. Dates must use
+    YYYY-MM-DD. Durations use seconds, heart rate uses bpm, HRV uses
+    milliseconds, and stress/Body Battery retain Garmin's native scales.
+    Missing values are null without estimation or medical interpretation.
+    """
+    return _recovery_provider().recovery_summary(start_date, end_date)
+
+
+_forbid_unknown_tool_arguments("garmin_recovery_summary")
 
 
 @mcp.tool()
@@ -547,18 +562,18 @@ def garmin_compare_recent_long_runs(end_date: str, limit: int = 3) -> dict[str, 
 
 @mcp.tool()
 def garmin_weekly_running_proposal(
-    week_start: StrictStr, constraints: ProposalConstraints
+    week_start: StrictStr, constraints: ProposalConstraints | None = None
 ) -> dict[str, Any]:
     """Propose running sessions for exactly one Monday-Sunday week, read-only.
 
-    The strict constraints accept only plan_type, plan_start_date,
-    available_dates, desired_sessions, maximum_sessions,
-    preferred_long_run_date, maximum_weekly_distance_m, and user_note. The tool
-    reads 28 preceding activity days, 7 preceding HRV days,
-    configured running heart-rate zones, and scheduled workouts in the requested
-    week through normalized providers. It preserves
-    existing commitments and returns validated WorkoutDefinitions as proposals.
-    It never creates, schedules, modifies, unschedules, deletes, or pushes.
+    constraints is optional and accepts plan_type ('half_marathon' or
+    'general_running'), optional Monday plan_start_date, available_dates,
+    desired_sessions, maximum_sessions, preferred_long_run_date,
+    maximum_weekly_distance_m, and Unicode user_note. Reads 28 preceding
+    activity days, 7 preceding HRV days, configured running heart-rate zones,
+    and scheduled workouts in the requested week through normalized providers.
+    Preserves existing commitments and never creates, schedules, modifies,
+    unschedules, deletes, or pushes.
     """
     monday, normalized = validate_proposal_request(week_start, constraints)
     return _weekly_proposal_service().propose(monday.isoformat(), normalized)
@@ -569,13 +584,13 @@ _forbid_unknown_tool_arguments("garmin_weekly_running_proposal")
 
 @mcp.tool()
 def garmin_preview_weekly_running_plan(
-    week_start: StrictStr, constraints: ProposalConstraints
+    week_start: StrictStr, constraints: ProposalConstraints | None = None
 ) -> dict[str, Any]:
     """Preview one approval-bound Monday-Sunday running plan, without writes.
 
-    This reuses the Milestone 11 normalized reads, constraints, and deterministic
+    This reuses the normalized reads, optional constraints, and deterministic
     planner. It returns the exact proposed WorkoutDefinitions, aggregates,
-    ordered intended writes, a deterministic fingerprint, and an opaque expiring
+    ordered intended writes, a deterministic fingerprint, and an opaque 60-minute
     approval token. It creates no workout and makes no calendar change.
     """
     monday, normalized = validate_proposal_request(week_start, constraints)
@@ -635,6 +650,21 @@ def garmin_workouts(
         "count": len(items),
         "items": items,
     }
+
+
+@mcp.tool()
+def garmin_workout_detail(workout_id: StrictStr) -> dict[str, Any]:
+    """Get one saved Garmin workout template with normalized structured steps.
+
+    workout_id must be a positive numeric Garmin identifier. Step durations use
+    seconds or meters, heart-rate targets use bpm, and pace targets use seconds
+    per kilometer. Raw Garmin DTO noise, account metadata, and URLs are
+    discarded. This tool is read-only.
+    """
+    return _workout_provider().workout_detail(workout_id)
+
+
+_forbid_unknown_tool_arguments("garmin_workout_detail")
 
 
 @mcp.tool()
@@ -885,8 +915,77 @@ _forbid_unknown_tool_arguments("garmin_unschedule_existing_workout")
 
 
 @mcp.tool()
+def garmin_reschedule_existing_workout(
+    scheduled_workout_id: StrictStr,
+    new_scheduled_date: StrictStr,
+    confirmed: StrictBool = False,
+) -> dict[str, Any]:
+    """Preview or safely move one Garmin calendar assignment to a new date.
+
+    The default confirmed=false reads the exact current assignment and checks
+    whether the target date already has that workout without making any write.
+    With confirmed=true, the server schedules the workout on new_scheduled_date
+    first and removes the old assignment only after the new assignment succeeds,
+    without modifying or deleting the underlying workout template.
+    """
+    scheduled_workout_id = validate_workout_identifier(
+        scheduled_workout_id, name="scheduled_workout_id"
+    )
+    new_scheduled_date = validate_workout_date(
+        new_scheduled_date, name="new_scheduled_date"
+    )
+    if not isinstance(confirmed, bool):
+        raise InvalidWorkoutRequestError("confirmed must be a boolean")
+    if confirmed:
+        return _workout_provider().reschedule_existing_workout(
+            scheduled_workout_id, new_scheduled_date
+        )
+    return _workout_provider().preview_reschedule_existing_workout(
+        scheduled_workout_id, new_scheduled_date
+    )
+
+
+_forbid_unknown_tool_arguments("garmin_reschedule_existing_workout")
+
+
+@mcp.tool()
+def garmin_delete_workout(
+    workout_id: StrictStr, confirmed: StrictBool = False
+) -> dict[str, Any]:
+    """Preview or permanently delete exactly one saved Garmin workout template.
+
+    The default confirmed=false reads the normalized workout metadata without
+    deleting anything. After reviewing the exact workout_id and name, call
+    again with confirmed=true to permanently delete that single template once.
+    """
+    workout_id = validate_workout_identifier(workout_id, name="workout_id")
+    if not isinstance(confirmed, bool):
+        raise InvalidWorkoutRequestError("confirmed must be a boolean")
+    if confirmed:
+        return _workout_provider().delete_workout(workout_id)
+
+    detail = _workout_provider().workout_detail(workout_id)
+    return {
+        "deleted": False,
+        "workout_id": workout_id,
+        "name": detail["name"],
+        "sport_type": detail["sport_type"],
+        "estimated_duration_s": detail["estimated_duration_s"],
+        "estimated_distance_m": detail["estimated_distance_m"],
+        "step_count": detail["step_count"],
+        "message": (
+            "Preview only: no workout template was deleted. Call again with "
+            "confirmed=true only after reviewing this exact workout; deletion "
+            "permanently removes the saved template from Garmin Connect."
+        ),
+    }
+
+
+_forbid_unknown_tool_arguments("garmin_delete_workout")
+
+
 def garmin_schedule_workout(workout_id: str, day: str) -> dict[str, Any]:
-    """Schedule an existing Garmin workout template on a YYYY-MM-DD date."""
+    """Legacy Python helper (not registered on MCP; use guarded tools instead)."""
     result = _call("schedule_workout", workout_id, day)
     summary = (
         _summarize_scheduled_workout(result)
@@ -897,11 +996,10 @@ def garmin_schedule_workout(workout_id: str, day: str) -> dict[str, Any]:
     return summary
 
 
-@mcp.tool()
 def garmin_create_scheduled_workout(
     workout_json: dict[str, Any] | list[Any] | str, day: str
 ) -> dict[str, Any]:
-    """Upload a Garmin workout JSON payload, then schedule it on a YYYY-MM-DD date."""
+    """Legacy Python helper (not registered on MCP; use guarded tools instead)."""
     uploaded = _call("upload_workout", workout_json)
     workout_id = _find_first_key(uploaded, ("workoutId", "workout_id", "id"))
     if workout_id is None:
@@ -918,9 +1016,8 @@ def garmin_create_scheduled_workout(
     return summary
 
 
-@mcp.tool()
 def garmin_unschedule_workout(scheduled_workout_id: str) -> dict[str, Any]:
-    """Remove a Garmin workout from the calendar without deleting the template."""
+    """Legacy Python helper (not registered on MCP; use guarded tools instead)."""
     _call("unschedule_workout", scheduled_workout_id)
     return {"unscheduled": True, "scheduled_workout_id": scheduled_workout_id}
 

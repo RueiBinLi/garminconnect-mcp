@@ -158,7 +158,6 @@ def test_week_start_is_strict_monday_before_reader_construction(invalid: Any) ->
     [
         [],
         "{}",
-        {},
         {"plan_start_date": "2030-03-04", "unknown": True},
         {"plan_start_date": "2030-03-04", "maximum_sessions": "3"},
         {"plan_start_date": "2030-03-04", "maximum_sessions": True},
@@ -186,6 +185,47 @@ def test_constraints_reject_bulk_coercion_unknown_and_out_of_week(
 ) -> None:
     with pytest.raises(InvalidProposalRequestError):
         validate_proposal_request("2030-04-01", constraints)
+
+
+def test_constraints_validation_errors_report_field_without_leaking_values() -> None:
+    with pytest.raises(InvalidProposalRequestError) as raised:
+        validate_proposal_request(
+            "2030-04-01",
+            {
+                "plan_start_date": "2030-03-05",
+                "secret_field": "super-private-value",
+            },
+        )
+    message = str(raised.value)
+    assert "secret_field" in message or "plan_start_date" in message
+    assert "super-private-value" not in message
+
+
+def test_optional_constraints_general_running_and_unicode_user_note() -> None:
+    planner, _ = service(sufficient_history())
+
+    default_proposal = planner.propose("2030-04-01")
+    assert default_proposal["constraints"]["plan_start_date"] is None
+    assert default_proposal["constraints"]["plan_week_number"] is None
+    assert [
+        item["definition"]["name"] for item in default_proposal["proposed_sessions"]
+    ] == ["HM - Easy 5.2K", "HM - Long 7.8K"]
+
+    general_proposal = planner.propose(
+        "2030-04-01",
+        {
+            "plan_type": "general_running",
+            "user_note": "這週膝蓋稍微緊繃，強度保守一點",
+        },
+    )
+    assert general_proposal["constraints"]["plan_type"] == "general_running"
+    assert (
+        general_proposal["constraints"]["user_note"] == "這週膝蓋稍微緊繃，強度保守一點"
+    )
+    assert [
+        item["definition"]["name"] for item in general_proposal["proposed_sessions"]
+    ] == ["Run - Easy 5.2K", "Run - Long 7.8K"]
+    assert any("user_note" in rule for rule in general_proposal["rules_applied"])
 
 
 def test_constraints_model_rejects_unknown_fields_at_schema_boundary() -> None:

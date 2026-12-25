@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+
 import anyio
 import pytest
 from mcp.server.fastmcp.exceptions import ToolError
@@ -223,6 +225,31 @@ class FakeClient:
             "workoutName": "Easy Run",
             "sportType": {"sportTypeKey": "running"},
         }
+
+    def get_workout_by_id(self, workout_id: str) -> dict[str, object]:
+        self.calls.append(("get_workout_by_id", (workout_id,), {}))
+        return {
+            "workoutId": workout_id,
+            "workoutName": "Easy Run",
+            "sportType": {"sportTypeKey": "running"},
+            "estimatedDurationInSecs": 1800,
+            "workoutSegments": [
+                {
+                    "workoutSteps": [
+                        {
+                            "stepOrder": 1,
+                            "stepType": {"stepTypeKey": "interval"},
+                            "endCondition": {"conditionTypeKey": "time"},
+                            "endConditionValue": 1800,
+                            "targetType": {"workoutTargetTypeKey": "no.target"},
+                        }
+                    ]
+                }
+            ],
+        }
+
+    def delete_workout(self, workout_id: str) -> None:
+        self.calls.append(("delete_workout", (workout_id,), {}))
 
     def unschedule_workout(self, scheduled_workout_id: str) -> None:
         self.calls.append(("unschedule_workout", (scheduled_workout_id,), {}))
@@ -1789,3 +1816,150 @@ def test_milestone_12_synthetic_mcp_outcome_routes(
         "schedule",
         "schedule",
     ]
+
+
+def test_mcp_recovery_summary_returns_multi_day_normalized_result(
+    fake_client: FakeClient,
+) -> None:
+    async def call_tool() -> object:
+        return await server.mcp.call_tool(
+            "garmin_recovery_summary",
+            {"start_date": "2026-05-19", "end_date": "2026-05-20"},
+        )
+
+    _, result = anyio.run(call_tool)
+    assert result["day_count"] == 2
+    assert [day["date"] for day in result["days"]] == ["2026-05-19", "2026-05-20"]
+    assert result["days"][0]["steps_count"] == 1234
+    assert result["days"][0]["hrv_last_night_average_ms"] == 1.0
+
+
+def test_mcp_workout_detail_reschedule_and_delete_workflows(
+    fake_client: FakeClient,
+) -> None:
+    async def run_flows() -> tuple[Any, Any, Any, Any, Any]:
+        _, detail = await server.mcp.call_tool(
+            "garmin_workout_detail", {"workout_id": "456"}
+        )
+        _, reschedule_preview = await server.mcp.call_tool(
+            "garmin_reschedule_existing_workout",
+            {"scheduled_workout_id": "789", "new_scheduled_date": "2026-05-25"},
+        )
+        _, reschedule_done = await server.mcp.call_tool(
+            "garmin_reschedule_existing_workout",
+            {
+                "scheduled_workout_id": "789",
+                "new_scheduled_date": "2026-05-25",
+                "confirmed": True,
+            },
+        )
+        _, delete_preview = await server.mcp.call_tool(
+            "garmin_delete_workout", {"workout_id": "456"}
+        )
+        _, delete_done = await server.mcp.call_tool(
+            "garmin_delete_workout", {"workout_id": "456", "confirmed": True}
+        )
+        return (
+            detail,
+            reschedule_preview,
+            reschedule_done,
+            delete_preview,
+            delete_done,
+        )
+
+    detail, resched_prev, resched_done, del_prev, del_done = anyio.run(run_flows)
+    assert detail["step_count"] == 1
+    assert detail["steps"][0]["duration"] == {
+        "duration_type": "time",
+        "duration_s": 1800.0,
+    }
+    assert resched_prev["rescheduled"] is False
+    assert resched_done["rescheduled"] is True
+    assert del_prev["deleted"] is False
+    assert del_prev["step_count"] == 1
+    assert del_done["deleted"] is True
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "arguments"),
+    [
+        (
+            "garmin_recovery_summary",
+            {"start_date": "2026-5-1", "end_date": "2026-05-02"},
+        ),
+        (
+            "garmin_recovery_summary",
+            {"start_date": "2026-05-01", "end_date": "2026-05-02", "extra": 1},
+        ),
+        ("garmin_workout_detail", {"workout_id": 456}),
+        ("garmin_workout_detail", {"workout_id": "456", "extra": True}),
+        (
+            "garmin_reschedule_existing_workout",
+            {
+                "scheduled_workout_id": "789",
+                "new_scheduled_date": "2026-05-25",
+                "confirmed": "true",
+            },
+        ),
+        ("garmin_delete_workout", {"workout_id": "456", "confirmed": 1}),
+    ],
+)
+def test_new_ux_tools_reject_invalid_mcp_arguments_before_client(
+    fake_client: FakeClient, tool_name: str, arguments: dict[str, object]
+) -> None:
+    async def call_invalid() -> None:
+        await server.mcp.call_tool(tool_name, arguments)
+
+    with pytest.raises(ToolError):
+        anyio.run(call_invalid)
+    assert fake_client.calls == []
+
+
+def test_mcp_weekly_proposal_accepts_omitted_constraints_and_chinese_note(
+    fake_client: FakeClient,
+) -> None:
+    async def call_both() -> tuple[Any, Any]:
+        _, bare = await server.mcp.call_tool(
+            "garmin_weekly_running_proposal", {"week_start": "2030-04-01"}
+        )
+        _, noted = await server.mcp.call_tool(
+            "garmin_weekly_running_proposal",
+            {
+                "week_start": "2030-04-01",
+                "constraints": {
+                    "plan_type": "general_running",
+                    "user_note": "這週輕鬆跑為主",
+                },
+            },
+        )
+        return bare, noted
+
+    bare, noted = anyio.run(call_both)
+    assert bare["proposal_only"] is True
+    assert bare["constraints"]["plan_start_date"] is None
+    assert noted["constraints"]["plan_type"] == "general_running"
+    assert noted["constraints"]["user_note"] == "這週輕鬆跑為主"
+
+
+def test_unsafe_legacy_write_tools_and_duplicate_ping_are_not_registered_on_mcp() -> (
+    None
+):
+    async def list_names() -> set[str]:
+        return {tool.name for tool in await server.mcp.list_tools()}
+
+    names = anyio.run(list_names)
+    for hidden in {
+        "garmin_ping",
+        "garmin_schedule_workout",
+        "garmin_create_scheduled_workout",
+        "garmin_unschedule_workout",
+    }:
+        assert hidden not in names
+    for expected in {
+        "garmin_connection_status",
+        "garmin_recovery_summary",
+        "garmin_workout_detail",
+        "garmin_reschedule_existing_workout",
+        "garmin_delete_workout",
+    }:
+        assert expected in names

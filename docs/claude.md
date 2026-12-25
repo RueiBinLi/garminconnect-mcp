@@ -37,9 +37,8 @@ claude mcp list
 claude mcp get garmin
 ```
 
-Inside Claude Code, use `/mcp` and test with `garmin_connection_status` or
-`garmin_ping`. Do not use `garmin_profile` as a smoke test because it returns
-private account data.
+Inside Claude Code, use `/mcp` and test with `garmin_connection_status`. Do not
+use `garmin_profile` as a smoke test because it returns private account data.
 
 To add the same server globally for Claude Code instead of only this project:
 
@@ -74,6 +73,6 @@ Developer settings and confirm the `garmin` server is connected.
 ## Privacy
 
 Garmin responses are private health/account data. Use
-`garmin_connection_status` or `garmin_ping` for connection checks, and avoid
-pasting raw Garmin tool output into durable docs, issues, examples, or chats
-unless it has been sanitized.
+`garmin_connection_status` for connection checks, and avoid pasting raw Garmin
+tool output into durable docs, issues, examples, or chats unless it has been
+sanitized.

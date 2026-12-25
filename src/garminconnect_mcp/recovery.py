@@ -82,6 +82,34 @@ class NormalizedStress(TypedDict):
     maximum_stress_native: float | None
 
 
+class NormalizedDailyRecovery(TypedDict):
+    date: str
+    resting_heart_rate_bpm: float | None
+    minimum_heart_rate_bpm: float | None
+    maximum_heart_rate_bpm: float | None
+    sleep_start_time_utc: str | None
+    sleep_end_time_utc: str | None
+    total_sleep_duration_s: float | None
+    deep_sleep_duration_s: float | None
+    light_sleep_duration_s: float | None
+    rem_sleep_duration_s: float | None
+    awake_duration_s: float | None
+    sleep_score: float | None
+    sleep_score_status: str | None
+    hrv_weekly_average_ms: float | None
+    hrv_last_night_average_ms: float | None
+    hrv_last_night_five_minute_high_ms: float | None
+    hrv_status: str | None
+    body_battery_charged_native: float | None
+    body_battery_drained_native: float | None
+    body_battery_highest_native: float | None
+    body_battery_lowest_native: float | None
+    body_battery_latest_native: float | None
+    average_stress_native: float | None
+    maximum_stress_native: float | None
+    steps_count: int | None
+
+
 _DATE_PATTERN = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
@@ -375,6 +403,101 @@ def normalize_body_battery(raw: Any, requested_date: str) -> NormalizedBodyBatte
         "highest_native": max(values, default=None),
         "lowest_native": min(values, default=None),
         "latest_native": values[-1] if values else None,
+    }
+
+
+def normalize_body_battery_range(
+    raw: Any, dates: list[str]
+) -> dict[str, NormalizedBodyBattery]:
+    """Normalize a multi-day Body Battery response keyed by YYYY-MM-DD."""
+    validated_dates = [validate_date(day) for day in dates]
+    if raw is None or raw == []:
+        entries: list[dict[str, Any]] = []
+    elif not isinstance(raw, list):
+        raise MalformedRecoveryResponseError(
+            "Garmin returned a malformed Body Battery response"
+        )
+    else:
+        if any(not isinstance(item, dict) for item in raw):
+            raise MalformedRecoveryResponseError(
+                "Garmin returned a malformed Body Battery entry"
+            )
+        entries = raw
+
+    by_date: dict[str, dict[str, Any]] = {}
+    for item in entries:
+        item_date = item.get("date")
+        if isinstance(item_date, str):
+            by_date[item_date] = item
+        elif len(validated_dates) == 1 and len(entries) == 1:
+            by_date[validated_dates[0]] = item
+
+    result: dict[str, NormalizedBodyBattery] = {}
+    for day in validated_dates:
+        entry = by_date.get(day)
+        result[day] = normalize_body_battery([entry] if entry is not None else [], day)
+    return result
+
+
+def combine_daily_recovery(
+    day: str,
+    *,
+    stats: NormalizedDailyStatistics,
+    sleep: NormalizedSleep,
+    hrv: NormalizedHRV | None,
+    body_battery: NormalizedBodyBattery | None,
+) -> NormalizedDailyRecovery:
+    """Combine normalized daily recovery facts without estimating missing values."""
+    day = validate_date(day)
+    bb_charged = (
+        body_battery["charged_native"]
+        if body_battery is not None and body_battery["charged_native"] is not None
+        else stats["body_battery_charged_native"]
+    )
+    bb_drained = (
+        body_battery["drained_native"]
+        if body_battery is not None and body_battery["drained_native"] is not None
+        else stats["body_battery_drained_native"]
+    )
+    bb_highest = (
+        body_battery["highest_native"]
+        if body_battery is not None and body_battery["highest_native"] is not None
+        else stats["body_battery_highest_native"]
+    )
+    bb_lowest = (
+        body_battery["lowest_native"]
+        if body_battery is not None and body_battery["lowest_native"] is not None
+        else stats["body_battery_lowest_native"]
+    )
+    bb_latest = body_battery["latest_native"] if body_battery is not None else None
+    return {
+        "date": day,
+        "resting_heart_rate_bpm": stats["resting_heart_rate_bpm"],
+        "minimum_heart_rate_bpm": stats["minimum_heart_rate_bpm"],
+        "maximum_heart_rate_bpm": stats["maximum_heart_rate_bpm"],
+        "sleep_start_time_utc": sleep["sleep_start_time_utc"],
+        "sleep_end_time_utc": sleep["sleep_end_time_utc"],
+        "total_sleep_duration_s": sleep["total_sleep_duration_s"],
+        "deep_sleep_duration_s": sleep["deep_sleep_duration_s"],
+        "light_sleep_duration_s": sleep["light_sleep_duration_s"],
+        "rem_sleep_duration_s": sleep["rem_sleep_duration_s"],
+        "awake_duration_s": sleep["awake_duration_s"],
+        "sleep_score": sleep["sleep_score"],
+        "sleep_score_status": sleep["sleep_score_status"],
+        "hrv_weekly_average_ms": hrv["weekly_average_ms"] if hrv else None,
+        "hrv_last_night_average_ms": hrv["last_night_average_ms"] if hrv else None,
+        "hrv_last_night_five_minute_high_ms": (
+            hrv["last_night_five_minute_high_ms"] if hrv else None
+        ),
+        "hrv_status": hrv["status"] if hrv else None,
+        "body_battery_charged_native": bb_charged,
+        "body_battery_drained_native": bb_drained,
+        "body_battery_highest_native": bb_highest,
+        "body_battery_lowest_native": bb_lowest,
+        "body_battery_latest_native": bb_latest,
+        "average_stress_native": stats["average_stress_native"],
+        "maximum_stress_native": stats["maximum_stress_native"],
+        "steps_count": stats["steps_count"],
     }
 
 

@@ -14,6 +14,7 @@ from garminconnect_mcp.provider import (
     WorkoutUnsupportedError,
 )
 from garminconnect_mcp.weekly_scheduler import (
+    APPROVAL_TTL_S,
     ApprovalStore,
     ExpiredWeeklyPlanApprovalError,
     InvalidWeeklyPlanApprovalError,
@@ -406,8 +407,14 @@ def test_expired_approval_is_rejected_offline() -> None:
     )
     reviewed = preview(scheduling)
     calls.clear()
+    # Still valid after 15 minutes (60-minute approval window).
     now[0] = 901.0
+    unconfirmed = scheduling.schedule(
+        reviewed["approval_token"], reviewed["proposal_fingerprint"], confirmed=False
+    )
+    assert unconfirmed["preview_only"] is True
 
+    now[0] = APPROVAL_TTL_S + 1.0
     with pytest.raises(ExpiredWeeklyPlanApprovalError, match="expired"):
         scheduling.schedule(
             reviewed["approval_token"], reviewed["proposal_fingerprint"], confirmed=True
@@ -455,6 +462,46 @@ def test_changed_calendar_stops_before_writer_construction() -> None:
 
 def test_new_commitment_on_approved_date_is_a_conflict_before_writes() -> None:
     scheduling, calls, _ = service(fresh_calendar=[scheduled("2030-04-02")])
+    reviewed = preview(scheduling)
+    calls.clear()
+
+    with pytest.raises(WeeklyPlanConflictError):
+        scheduling.schedule(
+            reviewed["approval_token"], reviewed["proposal_fingerprint"], confirmed=True
+        )
+    assert [item[0] for item in calls] == ["calendar"]
+
+
+def test_unrelated_non_running_calendar_change_does_not_break_approval() -> None:
+    unrelated_cycling: NormalizedScheduledWorkout = {
+        **scheduled("2030-04-05", schedule_id="8099", workout_id="7099"),
+        "name": "Synthetic Cycling",
+        "sport_type": "cycling",
+    }
+    scheduling, calls, _ = service(
+        preview_calendar=[],
+        fresh_calendar=[unrelated_cycling],
+    )
+    reviewed = preview(scheduling)
+    calls.clear()
+
+    result = scheduling.schedule(
+        reviewed["approval_token"], reviewed["proposal_fingerprint"], confirmed=True
+    )
+    assert result["completed_session_count"] == 2
+    assert result["partial_failure"] is False
+
+
+def test_non_running_item_added_on_proposed_date_still_conflicts() -> None:
+    conflicting_cycling: NormalizedScheduledWorkout = {
+        **scheduled("2030-04-02", schedule_id="8098", workout_id="7098"),
+        "name": "Synthetic Cycling Conflict",
+        "sport_type": "cycling",
+    }
+    scheduling, calls, _ = service(
+        preview_calendar=[],
+        fresh_calendar=[conflicting_cycling],
+    )
     reviewed = preview(scheduling)
     calls.clear()
 

@@ -134,9 +134,14 @@ installation and login:
 3. Start a new task and use `/mcp` to confirm that `garmin` is enabled.
 4. Ask Codex to check the Garmin connection without reading personal data.
 
-Codex should call `garmin_connection_status` or `garmin_ping` and receive
-`{"ok": true}`. Avoid using `garmin_profile` as a smoke test because it returns
-raw private profile data.
+Codex should call `garmin_connection_status` and receive `{"ok": true}`. Avoid
+using `garmin_profile` as a smoke test because it returns raw private profile
+data.
+
+In the project-scoped `.codex/config.toml`, normalized read-only and offline
+preview tools are set to `approval_mode = "auto"` so routine queries do not
+trigger repeated prompts, while `garmin_profile` and all Garmin write/delete
+tools remain on `prompt`.
 
 ## Using other MCP clients
 
@@ -232,28 +237,33 @@ When selecting tools directly, prefer these guarded sequences:
 | --- | --- | --- |
 | Create a workout | `garmin_preview_running_workout` | `garmin_create_running_workout` |
 | Schedule an existing workout | `garmin_preview_workout_schedule` | `garmin_schedule_existing_workout` |
+| Move a scheduled workout | `garmin_reschedule_existing_workout` without confirmation | The same tool with `confirmed=true` |
 | Create and schedule | `garmin_preview_create_and_schedule_running_workout` | `garmin_create_and_schedule_running_workout` |
 | Plan and schedule a week | `garmin_preview_weekly_running_plan` | `garmin_schedule_weekly_running_plan` |
 | Remove a calendar assignment | `garmin_unschedule_existing_workout` without confirmation | The same tool with `confirmed=true` |
+| Permanently delete a workout template | `garmin_delete_workout` without confirmation | The same tool with `confirmed=true` |
 
 Dates use strict `YYYY-MM-DD` formatting. Weekly planning uses a Monday
-`week_start`. The current deterministic weekly planner supports the
-`half_marathon` plan type and uses configured running Zone 2 heart-rate bounds.
+`week_start` with optional `constraints` (supporting `half_marathon` and
+`general_running`, optional `plan_start_date`, Unicode `user_note`, and
+configured running Zone 2 heart-rate bounds). Weekly approval tokens remain
+valid for 60 minutes.
 
-The older `garmin_schedule_workout`, `garmin_create_scheduled_workout`, and
-`garmin_unschedule_workout` tools remain for compatibility. New integrations
-should use the guarded tools above.
+The legacy unguarded write helpers (`garmin_schedule_workout`,
+`garmin_create_scheduled_workout`, and `garmin_unschedule_workout`) and the
+duplicate `garmin_ping` alias are no longer registered on the MCP server so AI
+clients only see the guarded write workflows.
 
 ## Available tools
 
 Connection and account:
 
 - `garmin_connection_status`
-- `garmin_ping`
 - `garmin_profile` (raw private data)
 
 Recovery and physiology:
 
+- `garmin_recovery_summary` (multi-day combined recovery table, up to 14 days)
 - `garmin_daily_stats`
 - `garmin_heart_rate`
 - `garmin_sleep`
@@ -280,12 +290,15 @@ Activities and analysis:
 Workouts and scheduling:
 
 - `garmin_workouts`
+- `garmin_workout_detail`
 - `garmin_scheduled_workouts`
 - `garmin_preview_running_workout`
 - `garmin_create_running_workout`
 - `garmin_preview_workout_schedule`
 - `garmin_schedule_existing_workout`
+- `garmin_reschedule_existing_workout`
 - `garmin_unschedule_existing_workout`
+- `garmin_delete_workout`
 - `garmin_preview_create_and_schedule_running_workout`
 - `garmin_create_and_schedule_running_workout`
 - `garmin_preview_weekly_running_plan`

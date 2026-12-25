@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import date
+from datetime import date, timedelta
 from threading import RLock
 from typing import Any, Protocol
 
@@ -36,12 +36,15 @@ from .heart_rate_zones import (
 )
 from .recovery import (
     NormalizedBodyBattery,
+    NormalizedDailyRecovery,
     NormalizedDailyStatistics,
     NormalizedHeartRate,
     NormalizedHRV,
     NormalizedSleep,
     NormalizedStress,
+    combine_daily_recovery,
     normalize_body_battery,
+    normalize_body_battery_range,
     normalize_daily_statistics,
     normalize_heart_rate,
     normalize_hrv,
@@ -59,8 +62,10 @@ from .workouts import (
     MalformedWorkoutResponseError,
     NormalizedScheduledWorkout,
     NormalizedWorkout,
+    NormalizedWorkoutDetail,
     normalize_scheduled_workout,
     normalize_workout,
+    normalize_workout_detail,
     scheduled_workout_items,
     workout_is_running,
     workout_items,
@@ -70,6 +75,7 @@ MAX_ACTIVITY_PAGE_SIZE = 100
 MAX_TEMPERATURE_CHART_POINTS = 10_000
 MAX_RUNNING_DATE_RANGE_DAYS = 42
 MAX_HRV_RANGE_DAYS = 14
+MAX_RECOVERY_SUMMARY_DAYS = 14
 MAX_WORKOUT_PAGE_SIZE = 100
 MAX_SCHEDULED_WORKOUT_RANGE_DAYS = 31
 
@@ -122,11 +128,15 @@ class GarminClient(Protocol):
 
     def get_heart_rate_zones(self) -> Any: ...
 
+    def get_workout_by_id(self, workout_id: str) -> Any: ...
+
     def get_scheduled_workouts(self, year: int, month: int) -> Any: ...
 
     def get_scheduled_workout_by_id(self, scheduled_workout_id: str) -> Any: ...
 
     def upload_workout(self, workout_json: dict[str, Any]) -> Any: ...
+
+    def delete_workout(self, workout_id: str) -> Any: ...
 
     def schedule_workout(self, workout_id: str, date_str: str) -> Any: ...
 
@@ -409,6 +419,81 @@ class GarminRecoveryProvider:
         day = self._date(day)
         raw = self._call("stress", lambda client: client.get_stress_data(day))
         return normalize_stress(raw, day)
+
+    def recovery_summary(self, start_date: str, end_date: str) -> dict[str, Any]:
+        """Return compact per-day recovery facts across an inclusive bounded range."""
+        start_date = self._date(start_date, name="start_date")
+        end_date = self._date(end_date, name="end_date")
+        start = date.fromisoformat(start_date)
+        end = date.fromisoformat(end_date)
+        if start > end:
+            raise InvalidRecoveryRequestError(
+                "start_date must be on or before end_date"
+            )
+        day_count = (end - start).days + 1
+        if day_count > MAX_RECOVERY_SUMMARY_DAYS:
+            raise InvalidRecoveryRequestError(
+                "recovery summary ranges must contain at most "
+                f"{MAX_RECOVERY_SUMMARY_DAYS} days"
+            )
+
+        dates = [
+            (start + timedelta(days=offset)).isoformat() for offset in range(day_count)
+        ]
+        raw_hrv = self._call(
+            "HRV range",
+            lambda client: client.get_hrv_data_range(start_date, end_date),
+        )
+        hrv_by_date = {item["date"]: item for item in normalize_hrv_range(raw_hrv)}
+
+        raw_bb = self._call(
+            "Body Battery range",
+            lambda client: client.get_body_battery(start_date, end_date),
+        )
+        bb_by_date = normalize_body_battery_range(raw_bb, dates)
+
+        days: list[NormalizedDailyRecovery] = []
+        for day in dates:
+            stats = self.daily_statistics(day)
+            sleep = self.sleep(day)
+            days.append(
+                combine_daily_recovery(
+                    day,
+                    stats=stats,
+                    sleep=sleep,
+                    hrv=hrv_by_date.get(day),
+                    body_battery=bb_by_date.get(day),
+                )
+            )
+
+        return {
+            "start_date": start_date,
+            "end_date": end_date,
+            "inclusive": True,
+            "day_count": len(days),
+            "coverage": {
+                "sleep_available_days": sum(
+                    item["total_sleep_duration_s"] is not None for item in days
+                ),
+                "hrv_available_days": sum(
+                    item["hrv_last_night_average_ms"] is not None
+                    or item["hrv_status"] is not None
+                    for item in days
+                ),
+                "resting_heart_rate_available_days": sum(
+                    item["resting_heart_rate_bpm"] is not None for item in days
+                ),
+                "body_battery_available_days": sum(
+                    item["body_battery_highest_native"] is not None
+                    or item["body_battery_latest_native"] is not None
+                    for item in days
+                ),
+                "stress_available_days": sum(
+                    item["average_stress_native"] is not None for item in days
+                ),
+            },
+            "days": days,
+        }
 
     @staticmethod
     def _date(value: Any, *, name: str = "date") -> str:
@@ -835,6 +920,186 @@ class GarminWorkoutProvider:
             ),
         }
 
+    def workout_detail(self, workout_id: str) -> NormalizedWorkoutDetail:
+        """Read one saved workout template and normalize its structured steps."""
+        workout_id = self._identifier(workout_id, name="workout_id")
+
+        def read(client: GarminClient) -> Any:
+            method = getattr(client, "get_workout_by_id", None)
+            if not callable(method):
+                raise WorkoutUnsupportedError(
+                    "Installed Garmin client does not support workout-detail lookup"
+                )
+            return method(workout_id)
+
+        raw = self._call(
+            "workout detail",
+            read,
+            not_found=True,
+            not_found_message="Garmin workout was not found",
+        )
+        try:
+            normalized = normalize_workout_detail(raw)
+        except MalformedWorkoutResponseError as exc:
+            raise WorkoutResponseError(str(exc)) from exc
+        if normalized["workout_id"] is None:
+            normalized["workout_id"] = workout_id
+        return normalized
+
+    def preview_reschedule_existing_workout(
+        self, scheduled_workout_id: str, new_scheduled_date: str
+    ) -> dict[str, Any]:
+        """Inspect one assignment and target date without making any write."""
+        scheduled_workout_id = self._identifier(
+            scheduled_workout_id, name="scheduled_workout_id"
+        )
+        new_scheduled_date = self._date(new_scheduled_date, name="new_scheduled_date")
+        assignment = self.scheduled_workout(scheduled_workout_id)
+        workout_id = assignment["workout_id"]
+        current_date = assignment["scheduled_date"]
+        assert workout_id is not None and current_date is not None
+
+        same_date = current_date == new_scheduled_date
+        already_on_target = same_date
+        if not same_date:
+            existing_target = self.scheduled_workouts(
+                new_scheduled_date, new_scheduled_date
+            )
+            already_on_target = any(
+                item["workout_id"] == workout_id
+                and item["scheduled_date"] == new_scheduled_date
+                for item in existing_target
+            )
+
+        return {
+            "rescheduled": False,
+            "already_on_target_date": same_date,
+            "already_scheduled_on_target_date": already_on_target,
+            "workout_id": workout_id,
+            "name": assignment["name"],
+            "previous_scheduled_workout_id": scheduled_workout_id,
+            "previous_scheduled_date": current_date,
+            "new_scheduled_date": new_scheduled_date,
+            "workout_deleted": False,
+            "message": (
+                "No calendar change needed: this assignment is already on the "
+                "requested date."
+                if same_date
+                else "Preview only: no Garmin calendar change occurred. Call again "
+                "with confirmed=true to schedule the workout on the new date first "
+                "and then remove the old calendar assignment without deleting the "
+                "workout template."
+            ),
+        }
+
+    def reschedule_existing_workout(
+        self, scheduled_workout_id: str, new_scheduled_date: str
+    ) -> dict[str, Any]:
+        """Move one assignment safely: schedule new date first, then remove old."""
+        scheduled_workout_id = self._identifier(
+            scheduled_workout_id, name="scheduled_workout_id"
+        )
+        new_scheduled_date = self._date(new_scheduled_date, name="new_scheduled_date")
+        assignment = self.scheduled_workout(scheduled_workout_id)
+        workout_id = assignment["workout_id"]
+        current_date = assignment["scheduled_date"]
+        assert workout_id is not None and current_date is not None
+
+        if current_date == new_scheduled_date:
+            return {
+                "rescheduled": False,
+                "already_on_target_date": True,
+                "partial_failure": False,
+                "workout_id": workout_id,
+                "name": assignment["name"],
+                "previous_scheduled_workout_id": scheduled_workout_id,
+                "previous_scheduled_date": current_date,
+                "new_scheduled_workout_id": scheduled_workout_id,
+                "new_scheduled_date": new_scheduled_date,
+                "workout_deleted": False,
+                "message": (
+                    "No calendar change: this workout is already scheduled on "
+                    "the requested date."
+                ),
+            }
+
+        scheduled_result = self.schedule_existing_workout(
+            workout_id, new_scheduled_date
+        )
+        new_schedule_id = scheduled_result["scheduled_workout_id"]
+
+        def unschedule_old(client: GarminClient) -> Any:
+            return self._invoke_write_method_once(
+                client,
+                "unschedule_workout",
+                scheduled_workout_id,
+                unsupported_message=(
+                    "Installed Garmin client does not support workout unscheduling"
+                ),
+            )
+
+        try:
+            self._write_once("workout unscheduling", unschedule_old)
+        except WorkoutProviderError as exc:
+            return {
+                "rescheduled": False,
+                "already_on_target_date": False,
+                "partial_failure": True,
+                "workout_id": workout_id,
+                "name": assignment["name"],
+                "previous_scheduled_workout_id": scheduled_workout_id,
+                "previous_scheduled_date": current_date,
+                "new_scheduled_workout_id": new_schedule_id,
+                "new_scheduled_date": new_scheduled_date,
+                "workout_deleted": False,
+                "message": (
+                    "The workout is now scheduled on the new date, but removing "
+                    f"the old calendar assignment failed ({exc}). Inspect Garmin "
+                    "Connect before any further action."
+                ),
+            }
+
+        return {
+            "rescheduled": True,
+            "already_on_target_date": False,
+            "partial_failure": False,
+            "workout_id": workout_id,
+            "name": assignment["name"],
+            "previous_scheduled_workout_id": scheduled_workout_id,
+            "previous_scheduled_date": current_date,
+            "new_scheduled_workout_id": new_schedule_id,
+            "new_scheduled_date": new_scheduled_date,
+            "workout_deleted": False,
+            "message": (
+                "Moved the Garmin calendar assignment to the new date; the "
+                "workout template was not modified or deleted."
+            ),
+        }
+
+    def delete_workout(self, workout_id: str) -> dict[str, Any]:
+        """Permanently delete one verified saved workout template once."""
+        workout_id = self._identifier(workout_id, name="workout_id")
+        detail = self.workout_detail(workout_id)
+
+        def delete(client: GarminClient) -> Any:
+            return self._invoke_write_method_once(
+                client,
+                "delete_workout",
+                workout_id,
+                unsupported_message=(
+                    "Installed Garmin client does not support workout deletion"
+                ),
+            )
+
+        self._write_once("workout deletion", delete)
+        return {
+            "deleted": True,
+            "workout_id": workout_id,
+            "name": detail["name"],
+            "sport_type": detail["sport_type"],
+            "message": "Exactly one saved Garmin workout template was deleted.",
+        }
+
     def saved_workouts(
         self, *, start: int, limit: int, running_only: bool
     ) -> tuple[int, list[NormalizedWorkout]]:
@@ -952,6 +1217,7 @@ class GarminWorkoutProvider:
         callback: Callable[[GarminClient], Any],
         *,
         not_found: bool = False,
+        not_found_message: str = "Garmin scheduled workout was not found",
     ) -> Any:
         try:
             return callback(self._client_factory())
@@ -965,9 +1231,7 @@ class GarminWorkoutProvider:
             ) from exc
         except GarminConnectNotFoundError as exc:
             if not_found:
-                raise WorkoutNotFoundError(
-                    "Garmin scheduled workout was not found"
-                ) from exc
+                raise WorkoutNotFoundError(not_found_message) from exc
             raise WorkoutEndpointError(f"Garmin {operation} endpoint failed") from exc
         except GarminConnectConnectionError as exc:
             raise WorkoutEndpointError(f"Garmin {operation} endpoint failed") from exc

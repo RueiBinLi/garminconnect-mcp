@@ -8,7 +8,7 @@ from datetime import date, timedelta
 from statistics import median
 from typing import Any, Literal, Protocol
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from .activities import NormalizedActivity
 from .heart_rate_zones import NormalizedHeartRateZones
@@ -21,7 +21,6 @@ ACTIVITY_LOOKBACK_DAYS = 28
 RECOVERY_LOOKBACK_DAYS = 7
 MAX_USER_NOTE_LENGTH = 200
 _DATE_PATTERN = re.compile(r"\d{4}-\d{2}-\d{2}")
-_NOTE_PATTERN = re.compile(r"[\x20-\x7e]+")
 
 
 class ProposalError(RuntimeError):
@@ -37,12 +36,12 @@ class MalformedProposalDataError(ProposalError):
 
 
 class ProposalConstraints(BaseModel):
-    """Small strict public constraint model for one proposal week."""
+    """Strict public constraint model for one proposal week."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    plan_type: Literal["half_marathon"] = "half_marathon"
-    plan_start_date: str
+    plan_type: Literal["half_marathon", "general_running"] = "half_marathon"
+    plan_start_date: str | None = None
     available_dates: list[str] | None = Field(default=None, min_length=1, max_length=7)
     maximum_sessions: int = Field(default=3, strict=True, ge=1, le=7)
     desired_sessions: int | None = Field(default=None, strict=True, ge=1, le=7)
@@ -56,9 +55,10 @@ class ProposalConstraints(BaseModel):
 
     @model_validator(mode="after")
     def validate_values(self) -> ProposalConstraints:
-        plan_start = _strict_date(self.plan_start_date, name="plan_start_date")
-        if plan_start.weekday() != 0:
-            raise ValueError("plan_start_date must be a Monday")
+        if self.plan_start_date is not None:
+            plan_start = _strict_date(self.plan_start_date, name="plan_start_date")
+            if plan_start.weekday() != 0:
+                raise ValueError("plan_start_date must be a Monday")
         dates = self.available_dates or []
         if len(set(dates)) != len(dates):
             raise ValueError("available_dates must not contain duplicates")
@@ -78,12 +78,9 @@ class ProposalConstraints(BaseModel):
         if self.user_note is not None:
             if self.user_note != self.user_note.strip():
                 raise ValueError("user_note must not have surrounding whitespace")
-            if _NOTE_PATTERN.fullmatch(self.user_note) is None:
-                raise ValueError(
-                    "user_note must contain printable ASCII characters only"
-                )
             if any(
                 unicodedata.category(character).startswith("C")
+                or unicodedata.category(character) in {"Zl", "Zp"}
                 for character in self.user_note
             ):
                 raise ValueError("user_note must not contain control characters")
@@ -124,8 +121,19 @@ def _strict_date(value: Any, *, name: str) -> date:
     return parsed
 
 
+def _format_validation_error(exc: ValidationError) -> str:
+    """Return concise, field-specific, secret-safe constraint errors."""
+    details: list[str] = []
+    for error in exc.errors(include_url=False, include_input=False):
+        loc = ".".join(str(part) for part in error.get("loc", ()))
+        msg = str(error.get("msg", "invalid value")).removeprefix("Value error, ")
+        details.append(f"{loc}: {msg}" if loc else msg)
+    summary = "; ".join(details[:5])
+    return f"Invalid constraints: {summary}" if summary else "constraints are invalid"
+
+
 def validate_proposal_request(
-    week_start: Any, constraints: ProposalConstraints | dict[str, Any]
+    week_start: Any, constraints: ProposalConstraints | dict[str, Any] | None = None
 ) -> tuple[date, ProposalConstraints]:
     """Validate the complete public request without accessing any provider."""
     monday = _strict_date(week_start, name="week_start")
@@ -139,13 +147,18 @@ def validate_proposal_request(
             "week_start cannot support the bounded proposal ranges"
         ) from exc
     try:
-        normalized = (
-            constraints
-            if isinstance(constraints, ProposalConstraints)
-            else ProposalConstraints.model_validate(constraints, strict=True)
-        )
+        if constraints is None:
+            normalized = ProposalConstraints()
+        elif isinstance(constraints, ProposalConstraints):
+            normalized = constraints
+        else:
+            normalized = ProposalConstraints.model_validate(constraints, strict=True)
+    except ValidationError as exc:
+        raise InvalidProposalRequestError(_format_validation_error(exc)) from exc
     except (TypeError, ValueError) as exc:
-        raise InvalidProposalRequestError("constraints are invalid") from exc
+        raise InvalidProposalRequestError(
+            str(exc) or "constraints are invalid"
+        ) from exc
     week_dates = {(monday + timedelta(days=offset)).isoformat() for offset in range(7)}
     constrained_dates = normalized.available_dates or sorted(week_dates)
     if any(value not in week_dates for value in constrained_dates):
@@ -159,15 +172,18 @@ def validate_proposal_request(
         raise InvalidProposalRequestError(
             "preferred_long_run_date must fall within the requested week"
         )
-    plan_start = date.fromisoformat(normalized.plan_start_date)
-    if monday < plan_start:
-        raise InvalidProposalRequestError(
-            "week_start must not be earlier than plan_start_date"
-        )
+    if normalized.plan_start_date is not None:
+        plan_start = date.fromisoformat(normalized.plan_start_date)
+        if monday < plan_start:
+            raise InvalidProposalRequestError(
+                "week_start must not be earlier than plan_start_date"
+            )
     return monday, normalized
 
 
-def _plan_week_number(week_start: date, plan_start_date: str) -> int:
+def _plan_week_number(week_start: date, plan_start_date: str | None) -> int | None:
+    if plan_start_date is None:
+        return None
     return ((week_start - date.fromisoformat(plan_start_date)).days // 7) + 1
 
 
@@ -177,17 +193,15 @@ def _distance_label(distance_m: float) -> str:
 
 
 def _workout_name(
-    plan_type: Literal["half_marathon"],
-    week_number: int,
+    plan_type: Literal["half_marathon", "general_running"],
+    week_number: int | None,
     purpose: Literal["easy_run", "long_run"],
     distance_m: float,
 ) -> str:
-    plan_code = {"half_marathon": "HM"}[plan_type]
+    plan_code = {"half_marathon": "HM", "general_running": "Run"}[plan_type]
     purpose_label = {"easy_run": "Easy", "long_run": "Long"}[purpose]
-    return (
-        f"{plan_code} W{week_number:02d} - {purpose_label} "
-        f"{_distance_label(distance_m)}"
-    )
+    prefix = f"{plan_code} W{week_number:02d}" if week_number is not None else plan_code
+    return f"{prefix} - {purpose_label} {_distance_label(distance_m)}"
 
 
 def _distance_workout(
@@ -259,13 +273,17 @@ class WeeklyProposalService:
         self._heart_rate_zone_reader = heart_rate_zone_reader
 
     def propose(
-        self, week_start: Any, constraints: ProposalConstraints | dict[str, Any]
+        self,
+        week_start: Any,
+        constraints: ProposalConstraints | dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         proposal, _ = self.propose_with_calendar_snapshot(week_start, constraints)
         return proposal
 
     def propose_with_calendar_snapshot(
-        self, week_start: Any, constraints: ProposalConstraints | dict[str, Any]
+        self,
+        week_start: Any,
+        constraints: ProposalConstraints | dict[str, Any] | None = None,
     ) -> tuple[dict[str, Any], list[NormalizedScheduledWorkout]]:
         """Return a proposal plus its normalized calendar input for approval use."""
         monday, constraints = validate_proposal_request(week_start, constraints)
@@ -574,6 +592,14 @@ class WeeklyProposalService:
                 "or 40% with three or more; remaining distance is divided equally.",
                 "Every session uses 10% warmup, 80% configured Zone 2 run, and "
                 "10% cooldown distance.",
+                *(
+                    [
+                        "user_note is preserved for reviewer context only and does "
+                        "not modify deterministic distance or session rules."
+                    ]
+                    if constraints.user_note is not None
+                    else []
+                ),
             ],
             "rule_calculations": {
                 "baseline_weekly_distance_m": baseline_distance,

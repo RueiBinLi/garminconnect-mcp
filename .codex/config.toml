@@ -6,8 +6,88 @@ startup_timeout_sec = 20
 tool_timeout_sec = 60
 default_tools_approval_mode = "prompt"
 
+# Safe read-only and offline preview tools run automatically without approval
+# fatigue. Raw profile access and all write/delete tools stay on "prompt".
 [mcp_servers.garmin.tools.garmin_connection_status]
 approval_mode = "auto"
 
-[mcp_servers.garmin.tools.garmin_ping]
+[mcp_servers.garmin.tools.garmin_recovery_summary]
+approval_mode = "auto"
+
+[mcp_servers.garmin.tools.garmin_daily_stats]
+approval_mode = "auto"
+
+[mcp_servers.garmin.tools.garmin_heart_rate]
+approval_mode = "auto"
+
+[mcp_servers.garmin.tools.garmin_sleep]
+approval_mode = "auto"
+
+[mcp_servers.garmin.tools.garmin_hrv]
+approval_mode = "auto"
+
+[mcp_servers.garmin.tools.garmin_hrv_range]
+approval_mode = "auto"
+
+[mcp_servers.garmin.tools.garmin_body_battery]
+approval_mode = "auto"
+
+[mcp_servers.garmin.tools.garmin_stress]
+approval_mode = "auto"
+
+[mcp_servers.garmin.tools.garmin_running_heart_rate_zones]
+approval_mode = "auto"
+
+[mcp_servers.garmin.tools.garmin_recent_activities]
+approval_mode = "auto"
+
+[mcp_servers.garmin.tools.garmin_activity]
+approval_mode = "auto"
+
+[mcp_servers.garmin.tools.garmin_activity_temperature]
+approval_mode = "auto"
+
+[mcp_servers.garmin.tools.garmin_activity_weather]
+approval_mode = "auto"
+
+[mcp_servers.garmin.tools.garmin_activity_splits]
+approval_mode = "auto"
+
+[mcp_servers.garmin.tools.garmin_activity_aerobic_drift]
+approval_mode = "auto"
+
+[mcp_servers.garmin.tools.garmin_running_activities_by_date]
+approval_mode = "auto"
+
+[mcp_servers.garmin.tools.garmin_weekly_running_summary]
+approval_mode = "auto"
+
+[mcp_servers.garmin.tools.garmin_compare_running_weeks]
+approval_mode = "auto"
+
+[mcp_servers.garmin.tools.garmin_compare_recent_long_runs]
+approval_mode = "auto"
+
+[mcp_servers.garmin.tools.garmin_workouts]
+approval_mode = "auto"
+
+[mcp_servers.garmin.tools.garmin_workout_detail]
+approval_mode = "auto"
+
+[mcp_servers.garmin.tools.garmin_scheduled_workouts]
+approval_mode = "auto"
+
+[mcp_servers.garmin.tools.garmin_weekly_running_proposal]
+approval_mode = "auto"
+
+[mcp_servers.garmin.tools.garmin_preview_running_workout]
+approval_mode = "auto"
+
+[mcp_servers.garmin.tools.garmin_preview_workout_schedule]
+approval_mode = "auto"
+
+[mcp_servers.garmin.tools.garmin_preview_create_and_schedule_running_workout]
+approval_mode = "auto"
+
+[mcp_servers.garmin.tools.garmin_preview_weekly_running_plan]
 approval_mode = "auto"

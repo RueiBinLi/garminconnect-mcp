@@ -721,10 +721,10 @@ Saved-token Garmin client
 Neither configuration contains Garmin credentials, tokens, MFA values, or a
 repository-local token path. The untracked host configuration stores the
 absolute executable path and `serve` argument; authentication keeps using the
-external default token directory. All 36 tools remain discoverable so future
-milestones can use the same connection, but the project policy prompts before
-tools by default; only `garmin_connection_status` and `garmin_ping` have
-automatic approval.
+external default token directory. All 36 active MCP tools remain discoverable:
+the project policy keeps `default_tools_approval_mode = "prompt"` so raw
+`garmin_profile` and every Garmin write/delete tool require confirmation, while
+normalized read-only and offline preview tools use `approval_mode = "auto"`.
 
 The automated Milestone 2 handshake verified stdio initialization and tool
 discovery without calling Garmin data methods. The connection-only status call
@@ -807,13 +807,15 @@ deliberate MCP 2.x migration remains a possible later change.
 
 ## Existing MCP tools
 
-The server exposes 36 tools.
+The server exposes 36 tools (legacy unguarded write helpers and the duplicate
+`garmin_ping` alias remain as Python functions for compatibility but are not
+registered on the MCP tool surface).
 
 | Tool | Kind | Current behavior | Specification status |
 | --- | --- | --- | --- |
-| `garmin_connection_status` | Read, non-private | Authenticates and returns `{"ok": true}` | Meets connection-health intent; duplicate of `garmin_ping` |
-| `garmin_ping` | Read, non-private | Authenticates and returns `{"ok": true}` | Meets FR-02 |
-| `garmin_profile` | Read, raw/private | Returns full name and raw profile | Extra capability; intentionally private |
+| `garmin_connection_status` | Read, non-private | Verifies/refreshes Garmin session and returns `{"ok": true}` | Meets connection-health & FR-02 intent |
+| `garmin_profile` | Read, raw/private | Returns full name and raw profile | Extra capability; intentionally private (`prompt`) |
+| `garmin_recovery_summary` | Read, normalized/private | Combines daily sleep, HRV, heart rate, Body Battery, stress, and steps for up to 14 inclusive days in one call | Multi-day recovery UX improvement |
 | `garmin_daily_stats` | Read, normalized/private | Returns compact daily measurements with explicit units and null unavailable fields | Milestone 4 complete |
 | `garmin_heart_rate` | Read, normalized/private | Returns resting and daily summaries in bpm without sample arrays | Milestone 4 complete |
 | `garmin_sleep` | Read, normalized/private | Returns UTC times, second-based durations, and Garmin score/status | Milestone 4 complete |
@@ -821,33 +823,36 @@ The server exposes 36 tools.
 | `garmin_hrv_range` | Read, normalized/private | Returns up to 14 inclusive days of HRV summaries | Milestone 4 complete |
 | `garmin_body_battery` | Read, normalized/private | Returns compact Garmin-native daily summary values | Milestone 4 complete |
 | `garmin_stress` | Read, normalized/private | Returns compact Garmin-native daily summary values | Milestone 4 complete |
+| `garmin_running_heart_rate_zones` | Read, normalized/private | Returns configured running/default HR zones in bpm | Milestone 11 complete |
 | `garmin_recent_activities` | Read, normalized/private | Returns bounded, optionally running-only activity summaries with explicit units and null unavailable fields | Milestone 3 scope implemented and manually verified |
 | `garmin_activity` | Read, normalized/private | Returns the same stable schema for one numeric activity ID | Milestone 3 scope implemented and manually verified |
 | `garmin_activity_temperature` | Read, normalized/private | Returns arithmetic mean/minimum/maximum Celsius device-recorded temperature without the sample series | Implemented; manual verification pending |
 | `garmin_activity_weather` | Read, normalized/private | Returns a compact historical weather-station observation with unverified temperature/wind units and no coordinates or station name | Implemented; manual verification pending |
+| `garmin_activity_splits` | Read, normalized/private | Returns compact normalized recorded laps | Implemented and manually verified |
+| `garmin_activity_aerobic_drift` | Read, normalized/private | Returns local factual equal-distance-half speed/HR decoupling | Implemented and manually verified |
 | `garmin_running_activities_by_date` | Read, normalized/private | Returns running activities for an inclusive range of at most 42 days | Milestone 5 complete |
 | `garmin_weekly_running_summary` | Read, aggregate/private | Returns weekly meter/second/count facts, coverage, and longest runs | Milestone 5 complete |
 | `garmin_compare_running_weeks` | Read, aggregate/private | Compares adjacent Monday-Sunday weeks with absolute deltas and coverage | Milestone 5 complete |
 | `garmin_compare_recent_long_runs` | Read, aggregate/private | Compares weekly greatest-distance candidates across at most five weeks | Milestone 5 complete |
 | `garmin_workouts` | Read, normalized/private | Returns one bounded page with Garmin running-only filtering, a defensive normalized check, and explicit units/nulls | Milestone 6 complete |
+| `garmin_workout_detail` | Read, normalized/private | Returns one saved workout template with normalized structured steps in explicit units | Workout detail inspection |
 | `garmin_scheduled_workouts` | Read, normalized/private | Returns scheduled workouts for an inclusive range of at most 31 calendar days | Milestone 6 complete |
 | `garmin_preview_running_workout` | Offline pre-write | Strictly validates, expands, and aggregates a running-workout definition without a Garmin client or full serialized payload | Milestone 7 complete |
 | `garmin_create_running_workout` | Confirmation-gated write | Validates first; false/omitted confirmation makes no client call, while true uploads exactly one serializer-produced running workout and never schedules it | Milestone 8 complete and manually verified |
 | `garmin_preview_workout_schedule` | Offline pre-write | Strictly validates one existing workout ID and one date without constructing a client | Milestone 9 complete |
 | `garmin_schedule_existing_workout` | Confirmation-gated write | False/omitted confirmation is offline; true checks an exact duplicate then schedules at most once with compact output | Milestone 9 complete and manually verified |
+| `garmin_reschedule_existing_workout` | Read/confirmation-gated move | False/omitted previews current assignment and target duplicate; true schedules new date first and unschedules old assignment only after success | Safe single-assignment move |
 | `garmin_unschedule_existing_workout` | Read/confirmation-gated delete | False/omitted confirmation reads one normalized assignment; true re-reads then removes only that assignment once | Milestone 9 complete and manually verified |
+| `garmin_delete_workout` | Read/confirmation-gated delete | False/omitted confirmation reads normalized template metadata; true re-reads then deletes that single template once with HTTP-401 replay guard | Safe single-template deletion |
 | `garmin_preview_create_and_schedule_running_workout` | Offline pre-write | Strictly validates one definition and one date and returns normalized execution order, aggregates, and no-write warnings | Milestone 10 complete |
 | `garmin_create_and_schedule_running_workout` | Confirmation-gated write | False/omitted is offline; true uploads once and schedules only the returned new ID at most once, preserving compact partial state | Milestone 10 complete and manually verified |
-| `garmin_weekly_running_proposal` | Read, normalized/private | Reuses bounded normalized facts and deterministic rules to return strict proposed sessions without writes | Milestone 11 complete and manually verified |
-| `garmin_preview_weekly_running_plan` | Read-only approval preview | Reuses Milestone 11 and adds exact intended writes, deterministic fingerprint, and an opaque expiring approval token | Milestone 12 complete and manually verified |
-| `garmin_schedule_weekly_running_plan` | One-use confirmation-gated write | False is offline; true revalidates, checks stale calendar state, and sequentially composes only the safe Milestone 10 boundary | Milestone 12 complete and manually verified |
-| `garmin_schedule_workout` | Write | Schedules an existing template and summarizes the result | Partial FR-12; no local date validation or duplicate protection |
-| `garmin_create_scheduled_workout` | Write | Uploads arbitrary Garmin JSON, then schedules it | Partial FR-11/FR-13; no internal schema, validation, rollback, or duplicate protection |
-| `garmin_unschedule_workout` | Write/destructive | Removes a calendar assignment by scheduled-workout ID | Basic FR-14 behavior exists |
+| `garmin_weekly_running_proposal` | Read, normalized/private | Reuses bounded normalized facts and deterministic rules with optional constraints (`half_marathon`/`general_running`), optional `plan_start_date`, Unicode `user_note`, and field-specific validation errors | Milestone 11 + UX improvements |
+| `garmin_preview_weekly_running_plan` | Read-only approval preview | Reuses weekly proposal and adds exact intended writes, deterministic fingerprint, and an opaque 60-minute approval token | Milestone 12 + UX improvements |
+| `garmin_schedule_weekly_running_plan` | One-use confirmation-gated write | False is offline; true revalidates, checks running-calendar staleness and proposed-date conflicts, and sequentially composes only the safe Milestone 10 boundary | Milestone 12 + UX improvements |
 
-The three legacy write tools remain immediately callable and unchanged. They do
-not inherit Milestone 8/9 confirmation and normalization guarantees and must not
-be used for those verification workflows.
+The three legacy write helpers (`garmin_schedule_workout`,
+`garmin_create_scheduled_workout`, and `garmin_unschedule_workout`) remain
+callable in Python for compatibility only and are not exposed as MCP tools.
 
 ## Tests and checks
 
