@@ -1556,6 +1556,58 @@ def test_main_login_uses_login_once_and_reports_token_dir(
     )
 
 
+def test_main_login_force_passes_force_flag(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    calls: list[bool] = []
+
+    def fake_login_once(*, force: bool = False) -> dict[str, bool]:
+        calls.append(force)
+        return {"ok": True}
+
+    monkeypatch.setattr(server, "login_once", fake_login_once)
+    monkeypatch.setattr(server, "_token_dir", lambda: "/tmp/garmin-tokens")
+
+    server.main(["login", "--force"])
+
+    assert calls == [True]
+    assert capsys.readouterr().out == (
+        "Garmin login ok. Tokens stored in /tmp/garmin-tokens.\n"
+    )
+
+
+def test_garmin_connection_status_and_ping_refresh_expiring_transport(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class ExpiringTransport:
+        def __init__(self) -> None:
+            self.is_authenticated = True
+            self.expiring = True
+            self.refreshes = 0
+
+        def _token_expires_soon(self) -> bool:
+            return self.expiring
+
+        def _refresh_session(self) -> None:
+            self.refreshes += 1
+            self.expiring = False
+
+    class ClientWithTransport:
+        def __init__(self) -> None:
+            self.client = ExpiringTransport()
+
+    client = ClientWithTransport()
+    monkeypatch.setattr(server, "_client", lambda: client)
+
+    assert server.garmin_connection_status() == {"ok": True}
+    assert client.client.refreshes == 1
+
+    client.client.expiring = True
+    assert server.garmin_ping() == {"ok": True}
+    assert client.client.refreshes == 2
+
+
 def test_main_rejects_unknown_command() -> None:
     with pytest.raises(SystemExit, match=r"garminconnect-mcp \[serve\|login\]"):
         server.main(["unknown"])

@@ -533,6 +533,79 @@ def test_combined_upload_blocks_dependency_auth_replay() -> None:
     assert client.client.refreshes == 1
 
 
+def test_write_proactively_refreshes_expiring_token_before_blocking_401_replay() -> (
+    None
+):
+    class ExpiringWriteTransport:
+        def __init__(self) -> None:
+            self.is_authenticated = True
+            self.expiring = True
+            self.refreshes = 0
+            self.http_attempts = 0
+
+        def _token_expires_soon(self) -> bool:
+            return self.expiring
+
+        def _refresh_session(self) -> None:
+            self.refreshes += 1
+            self.expiring = False
+
+    class ExpiringWriteClient:
+        def __init__(self) -> None:
+            self.client = ExpiringWriteTransport()
+
+        def upload_workout(self, workout_json: object) -> dict[str, object]:
+            if self.client._token_expires_soon():
+                self.client._refresh_session()
+            self.client.http_attempts += 1
+            return {
+                "workoutId": 8100000099,
+                "workoutName": "Synthetic Creation Fixture",
+                "sportType": {"sportTypeKey": "running"},
+            }
+
+    client = ExpiringWriteClient()
+
+    result = GarminWorkoutProvider(
+        lambda: client  # type: ignore[arg-type]
+    ).create_running_workout(creation_definition())
+
+    assert result["created"] is True
+    assert result["workout_id"] == "8100000099"
+    assert client.client.refreshes == 1
+    assert client.client.http_attempts == 1
+
+
+def test_pre_write_transient_refresh_failure_does_not_mark_write_uncertain() -> None:
+    class FailingPreRefreshTransport:
+        def __init__(self) -> None:
+            self.is_authenticated = True
+            self.http_attempts = 0
+
+        def _token_expires_soon(self) -> bool:
+            return True
+
+        def _refresh_session(self) -> None:
+            raise GarminConnectConnectionError("temporary refresh outage")
+
+    class FailingPreRefreshClient:
+        def __init__(self) -> None:
+            self.client = FailingPreRefreshTransport()
+
+        def upload_workout(self, workout_json: object) -> dict[str, object]:
+            self.client.http_attempts += 1
+            return {}
+
+    client = FailingPreRefreshClient()
+
+    with pytest.raises(WorkoutEndpointError, match="no write was attempted"):
+        GarminWorkoutProvider(
+            lambda: client  # type: ignore[arg-type]
+        ).create_and_schedule_running_workout(creation_definition(), "2030-06-15")
+
+    assert client.client.http_attempts == 0
+
+
 def test_saved_workouts_has_bounded_pagination_and_ui_order() -> None:
     client = SyntheticClient(saved_response=[saved(8100000012), saved(8100000011)])
 

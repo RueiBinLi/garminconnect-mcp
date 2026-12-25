@@ -80,29 +80,37 @@ Install the development tools too if you plan to run tests or contribute:
 
 ## Sign in to Garmin Connect
 
-The recommended first-login flow keeps credentials out of tracked files and
-shell history:
+Run the interactive login command from a terminal (credentials are prompted
+with hidden password input and kept out of tracked files and shell history):
 
-```zsh
+```bash
 cd /path/to/garminconnect-mcp
-read -r "GARMIN_EMAIL?Garmin email: "
-read -rs "GARMIN_PASSWORD?Garmin password: "; echo
-export GARMIN_EMAIL GARMIN_PASSWORD
 .venv/bin/garminconnect-mcp login
-unset GARMIN_EMAIL GARMIN_PASSWORD GARMIN_MFA_CODE
 ```
 
 If Garmin requests MFA, enter the code at the terminal prompt. A successful
-login stores reusable tokens in `~/.garminconnect` by default. Verify that the
-saved session works without credentials:
+login stores reusable, auto-refreshing DI tokens in `~/.garminconnect` by
+default. Running the same command again verifies and refreshes an existing
+saved session without prompting for credentials:
 
 ```bash
 .venv/bin/garminconnect-mcp login
 ```
 
-You can change the token location with `GARMINCONNECT_TOKEN_DIR`. An ignored
-`.env` file is also supported—copy `.env.example` to `.env` and fill it in—but
-temporary shell variables leave fewer credential copies behind.
+Use `.venv/bin/garminconnect-mcp login --force` to force a fresh credential
+login without deleting the token directory manually.
+
+The MCP server synchronizes token refreshes across processes with a file lock
+and automatically detects updated tokens written to `~/.garminconnect`. If your
+refresh token eventually expires (for example, after long inactivity or a
+password change), run `.venv/bin/garminconnect-mcp login` in a terminal—your
+running MCP client will pick up the new tokens on the next tool call without
+needing a restart.
+
+You can change the token location with `GARMINCONNECT_TOKEN_DIR`. Environment
+variables (`GARMIN_EMAIL`, `GARMIN_PASSWORD`, `GARMIN_MFA_CODE`) or an
+ignored `.env` file (copied from `.env.example`) are also supported, though
+interactive login leaves fewer credential copies behind.
 
 Never commit Garmin credentials, MFA codes, session tokens, or raw health data.
 

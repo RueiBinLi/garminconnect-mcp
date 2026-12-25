@@ -3,15 +3,19 @@ from __future__ import annotations
 import os
 import sys
 from datetime import date, timedelta
-from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from dotenv import load_dotenv
 from garminconnect import Garmin
 from mcp.server.fastmcp import FastMCP
 from pydantic import StrictBool, StrictInt, StrictStr
 
+from .auth import (
+    GarminMFARequiredError,
+    GarminSessionManager,
+    ensure_session_ready,
+    verify_persisted_session,
+)
 from .planner import (
     ProposalConstraints,
     WeeklyProposalService,
@@ -80,23 +84,25 @@ def _mfa_code() -> str:
         code = input("Garmin MFA code: ").strip()
 
     if not code:
-        raise RuntimeError(
+        raise GarminMFARequiredError(
             "Garmin MFA is required. Set GARMIN_MFA_CODE temporarily, or login "
             "once from an interactive terminal to create saved tokens."
         )
     return code
 
 
-@lru_cache(maxsize=1)
-def _client() -> Garmin:
-    load_dotenv(_env_path())
+_session_manager = GarminSessionManager(
+    env_path=_env_path,
+    token_dir=_token_dir,
+    mfa_code=_mfa_code,
+)
 
-    email = os.getenv("GARMIN_EMAIL")
-    password = os.getenv("GARMIN_PASSWORD")
 
-    client = Garmin(email, password, prompt_mfa=_mfa_code)
-    client.login(_token_dir())
-    return client
+def _default_client() -> Garmin:
+    return _session_manager.get_client()
+
+
+_client = _default_client
 
 
 def _call(method_name: str, *args: Any, **kwargs: Any) -> Any:
@@ -223,15 +229,17 @@ def _summarize_scheduled_workout(workout: dict[str, Any]) -> dict[str, Any]:
 
 @mcp.tool()
 def garmin_connection_status() -> dict[str, bool]:
-    """Check Garmin Connect login without returning personal data."""
-    _client()
+    """Check Garmin Connect login and refresh expiring tokens without personal data."""
+    client = _client()
+    ensure_session_ready(client)
     return {"ok": True}
 
 
 @mcp.tool()
 def garmin_ping() -> dict[str, bool]:
-    """Check Garmin Connect login without returning personal data."""
-    _client()
+    """Check Garmin Connect login and refresh expiring tokens without personal data."""
+    client = _client()
+    ensure_session_ready(client)
     return {"ok": True}
 
 
@@ -917,9 +925,25 @@ def garmin_unschedule_workout(scheduled_workout_id: str) -> dict[str, Any]:
     return {"unscheduled": True, "scheduled_workout_id": scheduled_workout_id}
 
 
-def login_once() -> dict[str, bool]:
-    _client()
-    return {"ok": True}
+def login_once(*, force: bool = False) -> dict[str, bool]:
+    if force:
+        client = _session_manager.get_client(
+            force_login=True,
+            allow_interactive_credentials=True,
+        )
+    elif _client is _default_client:
+        client = _session_manager.get_client(allow_interactive_credentials=True)
+    else:
+        client = _client()
+    ensure_session_ready(client)
+    status = verify_persisted_session(client)
+    if not status["renewable"]:
+        print(
+            "Warning: Garmin did not issue a refresh token; this session "
+            "cannot auto-refresh after the access token expires.",
+            file=sys.stderr,
+        )
+    return {"ok": status["ok"]}
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -928,8 +952,12 @@ def main(argv: list[str] | None = None) -> None:
         login_once()
         print(f"Garmin login ok. Tokens stored in {_token_dir()}.")
         return
+    if args == ["login", "--force"]:
+        login_once(force=True)
+        print(f"Garmin login ok. Tokens stored in {_token_dir()}.")
+        return
     if args and args != ["serve"]:
-        raise SystemExit("usage: garminconnect-mcp [serve|login]")
+        raise SystemExit("usage: garminconnect-mcp [serve|login] [--force]")
     mcp.run()
 
 

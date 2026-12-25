@@ -741,15 +741,35 @@ use a fresh task after the local client restarts.
 
 ## Authentication and token storage
 
-1. `_client()` loads the repository-root `.env` through `python-dotenv`.
-2. It reads `GARMIN_EMAIL` and `GARMIN_PASSWORD`.
-3. It constructs `garminconnect.Garmin` with an MFA callback.
-4. `client.login(token_directory)` reuses saved tokens or authenticates as needed.
-5. The client is cached once per process with `lru_cache(maxsize=1)`.
+Session lifecycle is isolated in `src/garminconnect_mcp/auth.py`
+(`GarminSessionManager`):
 
-The dedicated `garminconnect-mcp login` command supports an interactive MFA
-prompt. A temporary `GARMIN_MFA_CODE` environment variable supports
-non-interactive login.
+1. When saved tokens exist in `GARMINCONNECT_TOKEN_DIR` (default
+   `~/.garminconnect`), the manager first resumes with token-only login so
+   transient network/5xx/429 failures during `garminconnect 0.3.11`'s profile
+   check cannot discard valid tokens or trigger headless MFA/429 fallback.
+2. Token reads, refreshes, and writes are synchronized across threads and
+   processes via a symlink-safe sibling lock file (`.garmin_tokens.json.lock`,
+   `0o600` in a `0o700` directory). Before calling Garmin's refresh endpoint,
+   the manager checks whether another process or `garminconnect-mcp login`
+   already rotated or replaced `garmin_tokens.json` on disk and adopts newer
+   tokens automatically.
+3. On subsequent MCP calls, `GarminSessionManager` checks the token file's
+   metadata signature and hot-reloads updated tokens from disk, so running
+   `garminconnect-mcp login` in a terminal heals a running MCP server without
+   requiring a client restart.
+4. Transient 5xx/network refresh errors are retried briefly and mapped to
+   connection/rate-limit errors without invalidating valid tokens; genuine
+   400/401/403 refresh rejections invalidate the cached client cleanly.
+5. `garmin_connection_status`, `garmin_ping`, and `GarminWorkoutProvider`'s
+   single-attempt write guard proactively refresh expiring tokens before
+   checking status or entering the HTTP-401 write replay block.
+6. Non-interactive MFA prompts raise `GarminMFARequiredError` (subclassing both
+   `GarminConnectAuthenticationError` and `RuntimeError`) so all providers map
+   it to an authentication error instead of a generic endpoint failure.
+7. `garminconnect-mcp login` supports interactive email/hidden-password prompts
+   on a TTY, `--force` to perform a fresh login, and verifies that persistent
+   DI tokens (not ephemeral `JWT_WEB` cookies) were saved.
 
 Tokens default to `~/.garminconnect`, outside this repository. The location can
 be changed with `GARMINCONNECT_TOKEN_DIR`. `.gitignore` excludes `.env` and the

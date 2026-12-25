@@ -28,6 +28,7 @@ from .activity_environment import (
     normalize_activity_weather,
 )
 from .aerobic_drift import AerobicDriftSummary, analyze_aerobic_drift
+from .auth import ensure_session_ready
 from .heart_rate_zones import (
     MalformedHeartRateZoneResponseError,
     NormalizedHeartRateZones,
@@ -71,6 +72,11 @@ MAX_RUNNING_DATE_RANGE_DAYS = 42
 MAX_HRV_RANGE_DAYS = 14
 MAX_WORKOUT_PAGE_SIZE = 100
 MAX_SCHEDULED_WORKOUT_RANGE_DAYS = 31
+
+_AUTH_FAILURE_MESSAGE = (
+    "Garmin authentication failed; refresh the saved login "
+    "(run 'garminconnect-mcp login', no server restart required)"
+)
 
 
 class GarminClient(Protocol):
@@ -321,9 +327,7 @@ class GarminActivityProvider:
                 f"Garmin {operation} endpoint was unavailable"
             ) from exc
         except GarminConnectAuthenticationError as exc:
-            raise ActivityAuthenticationError(
-                "Garmin authentication failed; refresh the saved login"
-            ) from exc
+            raise ActivityAuthenticationError(_AUTH_FAILURE_MESSAGE) from exc
         except GarminConnectTooManyRequestsError as exc:
             raise ActivityEndpointError(
                 f"Garmin {operation} endpoint rate limit was reached"
@@ -417,9 +421,7 @@ class GarminRecoveryProvider:
         try:
             return callback(self._client_factory())
         except GarminConnectAuthenticationError as exc:
-            raise RecoveryAuthenticationError(
-                "Garmin authentication failed; refresh the saved login"
-            ) from exc
+            raise RecoveryAuthenticationError(_AUTH_FAILURE_MESSAGE) from exc
         except GarminConnectTooManyRequestsError as exc:
             raise RecoveryEndpointError(
                 f"Garmin {operation} endpoint rate limit was reached"
@@ -468,9 +470,7 @@ class GarminHeartRateZoneProvider:
         except HeartRateZoneUnsupportedError:
             raise
         except GarminConnectAuthenticationError as exc:
-            raise HeartRateZoneAuthenticationError(
-                "Garmin authentication failed; refresh the saved login"
-            ) from exc
+            raise HeartRateZoneAuthenticationError(_AUTH_FAILURE_MESSAGE) from exc
         except GarminConnectTooManyRequestsError as exc:
             raise HeartRateZoneEndpointError(
                 "Garmin heart-rate-zone endpoint rate limit was reached"
@@ -958,9 +958,7 @@ class GarminWorkoutProvider:
         except WorkoutProviderError:
             raise
         except GarminConnectAuthenticationError as exc:
-            raise WorkoutAuthenticationError(
-                "Garmin authentication failed; refresh the saved login"
-            ) from exc
+            raise WorkoutAuthenticationError(_AUTH_FAILURE_MESSAGE) from exc
         except GarminConnectTooManyRequestsError as exc:
             raise WorkoutEndpointError(
                 f"Garmin {operation} endpoint rate limit was reached"
@@ -981,13 +979,24 @@ class GarminWorkoutProvider:
     ) -> Any:
         """Invoke one write callback without provider-level retry or verification."""
         try:
-            return callback(self._client_factory())
+            client = self._client_factory()
         except WorkoutProviderError:
             raise
         except GarminConnectAuthenticationError as exc:
-            raise WorkoutAuthenticationError(
-                "Garmin authentication failed; refresh the saved login"
+            raise WorkoutAuthenticationError(_AUTH_FAILURE_MESSAGE) from exc
+        except GarminConnectTooManyRequestsError as exc:
+            raise WorkoutEndpointError(
+                f"Garmin {operation} endpoint rate limit was reached"
             ) from exc
+        except Exception as exc:
+            raise WorkoutEndpointError(f"Garmin {operation} endpoint failed") from exc
+
+        try:
+            return callback(client)
+        except WorkoutProviderError:
+            raise
+        except GarminConnectAuthenticationError as exc:
+            raise WorkoutAuthenticationError(_AUTH_FAILURE_MESSAGE) from exc
         except GarminConnectTooManyRequestsError as exc:
             raise WorkoutEndpointError(
                 f"Garmin {operation} endpoint rate limit was reached"
@@ -1008,13 +1017,14 @@ class GarminWorkoutProvider:
         *args: Any,
         unsupported_message: str,
     ) -> Any:
-        """Block garminconnect's internal HTTP-401 replay for one write.
+        """Refresh expiring auth before one write, then block HTTP-401 replay.
 
-        Version 0.3.11's public schedule wrappers call the low-level client once,
-        but that client normally refreshes authentication and repeats a request
-        after a 401. The immediately preceding read already refreshes expiring
-        credentials. During only the write call, fail closed if another refresh
-        is requested so an HTTP request can never be replayed.
+        Version 0.3.11's public write wrappers call the low-level client once,
+        but ``Client._run_request`` both refreshes expiring tokens before the
+        request and refreshes/replays after HTTP 401. Proactively refreshing
+        first prevents false authentication failures on writes without a
+        preceding read, while replacing ``_refresh_session`` during the write
+        still guarantees at most one HTTP write attempt.
         """
         method = getattr(client, method_name, None)
         if not callable(method):
@@ -1031,6 +1041,19 @@ class GarminWorkoutProvider:
             )
 
         with cls._write_guard:
+            try:
+                ensure_session_ready(client)
+            except GarminConnectAuthenticationError as exc:
+                raise WorkoutAuthenticationError(_AUTH_FAILURE_MESSAGE) from exc
+            except GarminConnectTooManyRequestsError as exc:
+                raise WorkoutEndpointError(
+                    "Garmin token refresh rate limit was reached before write"
+                ) from exc
+            except Exception as exc:
+                raise WorkoutEndpointError(
+                    "Garmin token refresh failed before write; no write was attempted"
+                ) from exc
+
             instance_values = getattr(transport, "__dict__", None)
             if not isinstance(instance_values, dict):
                 raise WorkoutUnsupportedError(
