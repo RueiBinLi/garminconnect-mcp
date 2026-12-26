@@ -2,10 +2,11 @@
 
 > **文件用途**：作為 `garminconnect-mcp`（MCP 端）與使用者自製 **iOS 健身 App**（App 端）之間共同維護的介面規格書、開發進度清單與交接筆記。兩邊的開發者與 AI Agent 修改共用欄位、動作對應、課表或組數格式時，請同步更新本文件與底部的「契約變更紀錄」。
 >
-> - **契約版本（Contract Version）**：`v1.0`
-> - **最後更新日期**：`2026-12-25`
+> - **契約版本（Contract Version）**：`v1.2`
+> - **最後更新日期**：`2026-12-26`
 > - **MCP Repo 路徑**：`/Users/lirueibin/garminconnect-mcp`
-> - **目前選定架構**：**架構二（Watch-First + MCP 訓練分析與排課）**，iOS 專屬
+> - **iOS App Repo 路徑**：`/Users/lirueibin/Workout-APP`
+> - **目前選定架構**：**雙軌並進 — Phase A（資料與動作字典對齊 + 雙向 JSON 互通）→ Phase 2B（iOS App 為主的 Connect IQ 即時手錶遙控 + 心率錄製 + MCP 完訓組數回填）**，目標手錶 **Garmin Forerunner 165（台灣 APAC 繁中版）**，iOS 專屬
 
 ---
 
@@ -264,6 +265,66 @@ struct ExerciseSetUpdateItem: Codable, Equatable {
 }
 ```
 
+### 3.6 Phase 2B 即時手錶同步協議草案（Connect IQ `AppMessage` — `v1.2`）
+
+已確認目標硬體與操作決策（`2026-12-26`）：
+- **目標手錶**：**Garmin Forerunner 165（台灣 APAC 繁中版）**（`fr165` / `fr165m`，390×390 AMOLED 觸控＋5 實體鍵、內建繁體中文字庫、Connect IQ System 7+ / API 5.0+、支援蜂鳴器提示音 `Attention.playTone` + 震動 `Attention.vibrate` + `ActivityRecording`）。
+- **實體 5 鍵優先與提示設計**：做組採純黑 `#000000` AMOLED 背景防手汗誤觸，`START` 開始／結束一組、完組確認頁焦點預設「確認」（連按兩下 `START` 秒進休息），`UP`/`DOWN` 微調重量次數；休息倒數中按 `UP` `+15 秒`、按 `BACK/LAP` 跳過休息；支援 **最後 3–2–1 秒預告輕震**（可於 iOS 設定開關，預設開啟）＋ **歸零長震＋蜂鳴雙嗶音**。
+- **手錶動作語言設定**：iOS App 提供「手錶動作語言（跟隨 App／強制英文）」設定（預設跟隨 App，台灣 APAC 版可直接顯示繁中動作名；切換強制英文可相容國際版 WW 防缺字）。
+- **個人自用部署方式**：手錶端 Monkey C 程式採 **Mac 編譯 `.prg` 透過 USB 放入 `GARMIN/APPS/` 免費永久安裝**（無 7 天過期限制），未來可視需要擴充 Connect IQ Store Private Beta。
+- **主從關係（Source of Truth）**：以 **iOS App（`Workout-APP`）為唯一真實來源**。動作順序、新增／替換動作、預設組數與重量皆於手機調整，徹底消除手錶自動動作偵測誤判；手錶負責即時心率、每組開始／結束、休息倒數（結束震動＋提示音）與完組快速微調。
+- **完組微調模式（選項 B）**：手錶按「完成這組」進入快速確認畫面，預帶目標重量與次數；無異動可直接再按確認鍵秒進休息，必要時可在手錶微調次數與步進重量並即時回傳 iOS App。
+- **斷線離線策略**：採「**手機推當前組快照（Snapshot）＋手錶回傳完組事件（Delta Event）**」。藍牙短暫中斷時手錶不中斷心率與休息倒數，完組事件寫入手錶 `Storage` 佇列（含 `event_id` 與 `completed_at`），重連後補送；同組衝突採最後時間戳／iOS App 優先規則並以 `event_id` 去重。
+- **雙向課表與完訓 MCP 閉環**：Phase A 同時支援 `StrengthWorkoutDefinition` 雙向匯入／匯出（可把 MCP 排好的重訓課表一鍵匯入 `Workout-APP`）；Phase 2B 則以 Connect IQ `ActivityRecording` 錄製心率與訓練負荷並回傳每組實測 `duration_s`，搭配 iOS App 完訓匯出的 `ExerciseSetUpdateItem[]` JSON，透過 MCP `garmin_update_activity_exercise_sets` 補寫精準組數回 Garmin Connect。
+
+#### iOS App → 手錶（`type: "state"`，單封包精簡扁平字典）
+
+```json
+{
+  "v": 1,
+  "type": "state",
+  "session_id": "uuid-string",
+  "set_id": "uuid-string",
+  "exercise_label": "上斜啞鈴臥推",
+  "category": "BENCH_PRESS",
+  "exercise_name": "INCLINE_DUMBBELL_BENCH_PRESS",
+  "set_index": 2,
+  "total_sets": 4,
+  "weight_kg": 20.0,
+  "weight_step_kg": 2.5,
+  "reps": 10,
+  "rest_s": 90,
+  "rest_end_epoch": null,
+  "pre_alert_vibrate": true,
+  "state": "ready"
+}
+```
+
+- `state`：`"ready" | "active" | "resting" | "paused" | "completed"`
+- `exercise_label`：依 iOS App「手錶動作語言」設定輸出繁中（預設，台灣 APAC 繁中版）或英文名稱（WW 國際版防缺字方塊）。
+- `pre_alert_vibrate`：布林值（預設 `true`），指示手錶在休息倒數 3、2、1 秒觸發預告輕震。
+- `rest_end_epoch`：休息計時進行中時帶 Unix 秒數（`Int?`），讓手錶端以系統時鐘精準倒數且不因 BLE 延遲飄移。
+
+#### 手錶 → iOS App（`type: "event"`，可離線佇列重送）
+
+```json
+{
+  "v": 1,
+  "type": "event",
+  "event_id": "uuid-or-monotonic-id",
+  "session_id": "uuid-string",
+  "set_id": "uuid-string",
+  "action": "complete_set",
+  "reps": 10,
+  "weight_kg": 20.0,
+  "duration_s": 36.5,
+  "completed_at": "2026-12-26T04:30:00Z"
+}
+```
+
+- `action`：`"start_set" | "complete_set" | "adjust_rest" | "skip_rest"`（`adjust_rest` 附 `delta_s`，例如 `+15`）。
+- 預留給 MCP 端對齊：每筆 `complete_set` 事件的 `weight_kg`、`reps`、`duration_s` 與 `completed_at` 可直接對應第 3.4 節 `ExerciseSetUpdateItem`，無需額外單位換算。
+
 ---
 
 ## 4. iOS App 端需要新增的項目（實作路線圖）
@@ -305,11 +366,12 @@ struct ExerciseSetUpdateItem: Codable, Equatable {
 
 ### iOS 健身 App 端（待 App 端開發者 / Agent 接手更新）
 
-- [ ] 匯出並打包 `garmin_exercises_catalog.json` 至 iOS App Bundle
-- [ ] 在 App 動作模型加入 `garminCategory`、`garminExerciseName` 欄位與搜尋對應 UI
-- [ ] 加入 `StrengthWorkoutDefinition` 與 `ExerciseSetUpdateItem[]` Swift `Codable` 模型及 JSON 匯入/匯出
-- [ ] 實作階段 2A 端對端驗證：MCP 排課 → Garmin 手錶實練 → MCP `garmin_activity_exercise_sets` 讀回檢查容量與動作正確率
-- [ ] （視階段 2A 體驗決定）評估是否啟動階段 2B：Connect IQ Device App + `ConnectIQ iOS SDK` 雙向即時同步
+- [x] **2026-12-26 架構與手錶規格定案（`v1.2`）**：確認目標裝置為 **Garmin Forerunner 165（台灣 APAC 繁中版）**、雙軌並進（Phase A 雙向 JSON + 動作字典對齊 → Phase 2B Connect IQ 即時遙控）、實體 5 鍵優先 + 完組快速微調（選項 B）+ 最後 3-2-1 秒預告輕震 + 歸零長震雙嗶音、iOS 端提供手錶動作語言設定、手錶採免費 USB `.prg` 側載部署，並定案 `v1.2` `AppMessage` 協議（第 3.6 節）
+- [ ] **Phase A-1**：匯出並打包 `garmin_exercises_catalog.json` 至 iOS App Bundle
+- [ ] **Phase A-2**：在 App 動作模型加入 `garminCategory`、`garminExerciseName` 欄位，預先映射內建動作庫，並於自訂動作編輯頁與動作庫提供官方字典搜尋綁定 UI（含「手錶動作語言」與「3-2-1 秒預告輕震」設定）
+- [ ] **Phase A-3**：加入 `StrengthWorkoutDefinition`、`NormalizedActivityExerciseSets` 與 `ExerciseSetUpdateItem[]` Swift `Codable` 模型及雙向 JSON 匯入／匯出（支援課表匯入／匯出＋完訓組數交給 MCP 回寫 Garmin Connect＋MCP 活動組數匯入紀錄）
+- [ ] **Phase 2B-1**：以 SideStore 實機驗證 `ConnectIQ.xcframework` URL Scheme 與 Garmin Connect 背景中繼連線，並驗證 USB `.prg` 側載至台灣版 Forerunner 165（含繁中字型與 3-2-1 秒預告輕震）
+- [ ] **Phase 2B-2**：實作 Forerunner 165 Monkey C Companion App（即時心率 + `ActivityRecording` + 開始／完組快速微調 + 休息倒數 3-2-1 預告輕震與歸零蜂鳴提示音 + 斷線事件佇列）與 iOS `GarminWatchSync` 橋接模組
 
 ---
 
@@ -318,3 +380,5 @@ struct ExerciseSetUpdateItem: Codable, Equatable {
 | 版本 | 日期 | 修改端 | 變更內容 |
 | --- | --- | --- | --- |
 | `v1.0` | `2026-12-25` | `garminconnect-mcp` | 初版建立：完成 9 個重訓/身體組成 MCP 工具、定義 `StrengthWorkoutDefinition` / `NormalizedActivityExerciseSets` / `ExerciseSetUpdateItem` 共用契約與 Swift 參考型別、列出 iOS App 階段 2A/2B 整合路線。 |
+| `v1.1` | `2026-12-26` | `Workout-APP` | 確認雙軌並進路線（Phase A 資料與內建動作庫自動對齊 → Phase 2B Connect IQ 即時遙控）、鎖定目標手錶為 **Garmin Forerunner 165**、確認手錶採完組快速微調（選項 B）與 Snapshot + Delta 離線佇列同步策略、新增第 3.6 節 `AppMessage` `v1.1` 草案（含 `duration_s` 實測回傳以銜接 MCP `garmin_update_activity_exercise_sets`）。 |
+| `v1.2` | `2026-12-26` | `Workout-APP` | 確認目標手錶為 **台灣 APAC 繁中版 Forerunner 165**、鎖定實體 5 鍵優先與最後 3-2-1 秒預告輕震（`AppMessage` 新增 `pre_alert_vibrate` 欄位）、iOS 端新增「手錶動作語言（跟隨 App／強制英文）」設定、確認手錶採免費 USB `.prg` 側載安裝、Phase A 納入 `StrengthWorkoutDefinition` 雙向課表匯入與匯出。 |
