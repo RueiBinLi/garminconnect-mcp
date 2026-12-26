@@ -2,7 +2,7 @@
 
 > **文件用途**：作為 `garminconnect-mcp`（MCP 端）與使用者自製 **iOS 健身 App**（App 端）之間共同維護的介面規格書、開發進度清單與交接筆記。兩邊的開發者與 AI Agent 修改共用欄位、動作對應、課表或組數格式時，請同步更新本文件與底部的「契約變更紀錄」。
 >
-> - **契約版本（Contract Version）**：`v1.2`
+> - **契約版本（Contract Version）**：`v1.3`
 > - **最後更新日期**：`2026-12-26`
 > - **MCP Repo 路徑**：`/Users/lirueibin/garminconnect-mcp`
 > - **iOS App Repo 路徑**：`/Users/lirueibin/Workout-APP`
@@ -265,7 +265,15 @@ struct ExerciseSetUpdateItem: Codable, Equatable {
 }
 ```
 
-### 3.6 Phase 2B 即時手錶同步協議草案（Connect IQ `AppMessage` — `v1.2`）
+### 3.6 Phase 2B 即時手錶同步協議與鎖定識別碼（Connect IQ `AppMessage` — `v1.3`）
+
+已定案並落實於程式碼的共用識別碼（iOS `GarminWatchSyncConfig` ↔ `GarminWatchApp/manifest.xml`）：
+- **iOS Connect IQ SDK**：官方 SwiftPM `https://github.com/garmin/connectiq-companion-app-sdk-ios.git`（`1.8.0`，`ConnectIQ.xcframework` 同時含 iOS 實機 `arm64` 與模擬器切片）
+- **iOS Watch App UUID**：`A4E7B2C1-9D38-4F6A-B10E-5C83D241F965`
+- **Monkey C `manifest.xml` App ID**：`a4e7b2c19d384f6ab10e5c83d241f965`
+- **iOS Return URL Scheme**：`workoutlog-ciq`（配合 `LSApplicationQueriesSchemes: ["gcm-ciq"]`、`UIBackgroundModes: ["bluetooth-central"]` 與 `-ObjC`）
+- **BLE State Restoration ID**：`com.lirueibin.WorkoutLog.connectiq`
+- **手錶專案路徑**：`Workout-APP/GarminWatchApp/`（目標裝置 `fr165` / `fr165m`，支援 `eng` + `zht`，附一鍵編譯腳本 `GarminWatchApp/scripts/build_fr165.sh`）
 
 已確認目標硬體與操作決策（`2026-12-26`）：
 - **目標手錶**：**Garmin Forerunner 165（台灣 APAC 繁中版）**（`fr165` / `fr165m`，390×390 AMOLED 觸控＋5 實體鍵、內建繁體中文字庫、Connect IQ System 7+ / API 5.0+、支援蜂鳴器提示音 `Attention.playTone` + 震動 `Attention.vibrate` + `ActivityRecording`）。
@@ -370,8 +378,8 @@ struct ExerciseSetUpdateItem: Codable, Equatable {
 - [x] **Phase A-1**：已匯出並打包 `garmin_exercises_catalog.json`（47 分類 / 1,527 官方動作，159 KB）至 iOS App Bundle，並透過 `GarminExerciseCatalog` 單元測試驗證
 - [x] **Phase A-2**：已在 `Exercise` 加入向下相容欄位 `garminCategory`、`garminExerciseName`（含 Backup V1 往返），完成 152 / 160 內建動作 100% 驗證自動對齊，並於自訂動作編輯頁、動作資料庫長按選單與「設定 → Garmin Connect 與手錶」實作官方字典搜尋綁定與「手錶動作語言／3-2-1 秒預告輕震」設定
 - [x] **Phase A-3**：已實作 `StrengthWorkoutDefinition`、`NormalizedActivityExerciseSets` 與 `ExerciseSetUpdateItem[]` Swift `Codable` 模型、嚴格 MCP 契約驗證器與雙向 JSON 匯入／匯出（支援檔案＋剪貼簿一鍵貼上／複製，含課表匯出與匯入、完訓組數匯出給 MCP 回填 Garmin Connect，以及 MCP 活動組數匯入紀錄）
-- [ ] **Phase 2B-1**：以 SideStore 實機驗證 `ConnectIQ.xcframework` URL Scheme 與 Garmin Connect 背景中繼連線，並驗證 USB `.prg` 側載至台灣版 Forerunner 165（含繁中字型與 3-2-1 秒預告輕震）
-- [ ] **Phase 2B-2**：實作 Forerunner 165 Monkey C Companion App（即時心率 + `ActivityRecording` + 開始／完組快速微調 + 休息倒數 3-2-1 預告輕震與歸零蜂鳴提示音 + 斷線事件佇列）與 iOS `GarminWatchSync` 橋接模組
+- [ ] **Phase 2B-1（待實機硬體與本機 `monkeyc` 驗證）**：於 Mac 安裝 OpenJDK 17 + 免費 Garmin Connect IQ SDK Manager 執行 `GarminWatchApp/scripts/build_fr165.sh fr165` 編譯 `.prg` 並 USB 側載至台灣版 Forerunner 165 `GARMIN/APPS/`，同時於 SideStore 實機驗證 `workoutlog-ciq://` URL Scheme 授權、直連 BLE 重連、繁中字型與 3-2-1 秒預告輕震（完整步驟見 `Workout-APP/docs/manual-testing-guide.md` 第 27 項）
+- [x] **Phase 2B-2（iOS 橋接與 Monkey C 專案實作完成）**：已整合官方 `ConnectIQ` iOS SDK `1.8.0`（`GarminWatchSyncProtocol.swift` / `GarminWatchSyncManager.swift` / `Info.plist` / `GarminInteropView.swift` / `ActiveWorkoutView.swift` 工具列與 FR165 同步模擬器），並完成 `GarminWatchApp/` Monkey C 專案（純黑 AMOLED 390×390、實體 5 鍵優先 + 觸控、選項 B 完組快速微調、3-2-1 秒預告輕震 + 歸零長震雙嗶音、`ActivityRecording` 重訓 FIT 錄製、`Storage` 離線佇列與 `event_id` 去重、實測 `duration_s` 寫回 `WorkoutSet` 銜接 MCP 匯出）；已通過 266/266 單元測試、4/4 UI 測試（含 `testGarminPhase2BLiveWatchSyncLoopback`）與 Release iOS 實機建置驗證
 
 ---
 
@@ -383,3 +391,4 @@ struct ExerciseSetUpdateItem: Codable, Equatable {
 | `v1.1` | `2026-12-26` | `Workout-APP` | 確認雙軌並進路線（Phase A 資料與內建動作庫自動對齊 → Phase 2B Connect IQ 即時遙控）、鎖定目標手錶為 **Garmin Forerunner 165**、確認手錶採完組快速微調（選項 B）與 Snapshot + Delta 離線佇列同步策略、新增第 3.6 節 `AppMessage` `v1.1` 草案（含 `duration_s` 實測回傳以銜接 MCP `garmin_update_activity_exercise_sets`）。 |
 | `v1.2` | `2026-12-26` | `Workout-APP` | 確認目標手錶為 **台灣 APAC 繁中版 Forerunner 165**、鎖定實體 5 鍵優先與最後 3-2-1 秒預告輕震（`AppMessage` 新增 `pre_alert_vibrate` 欄位）、iOS 端新增「手錶動作語言（跟隨 App／強制英文）」設定、確認手錶採免費 USB `.prg` 側載安裝、Phase A 納入 `StrengthWorkoutDefinition` 雙向課表匯入與匯出。 |
 | `v1.2`（Phase A 完成） | `2026-12-26` | `Workout-APP` | iOS App 端正式完成並通過驗證 Phase A-1 / A-2 / A-3：打包官方 47 分類 / 1,527 動作字典、152 個內建動作 100% 驗證自動對齊、完整 `StrengthWorkoutDefinition` / `ExerciseSetUpdateItem[]` / `NormalizedActivityExerciseSets` 雙向 JSON 互通與 Backup V1 支援，已可銜接 Phase 2B Connect IQ 實機開發。 |
+| `v1.3`（Phase 2B 實作完成） | `2026-12-26` | `Workout-APP` | 鎖定 Phase 2B 共用 Watch App UUID（`A4E7B2C1-9D38-4F6A-B10E-5C83D241F965` / `a4e7b2c19d384f6ab10e5c83d241f965`）與 URL Scheme（`workoutlog-ciq`）；iOS 端整合官方 `ConnectIQ` iOS SDK `1.8.0`（SwiftPM）、實作即時雙向 `AppMessage` 狀態／事件同步、選項 B 微調、實測 `duration_s` 持久化銜接 MCP `ExerciseSetUpdateItem[]` 匯出、離線 `event_id` 去重與內建 FR165 同步模擬器；新增完整 `GarminWatchApp/` Forerunner 165 Monkey C 專案與 USB `.prg` 編譯腳本；僅餘本機 `monkeyc` `.prg` 編譯與實體 FR165 + SideStore 實機驗證待使用者執行。 |
