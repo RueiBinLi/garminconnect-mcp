@@ -367,9 +367,9 @@ struct ExerciseSetUpdateItem: Codable, Equatable {
 ### iOS 健身 App 端（待 App 端開發者 / Agent 接手更新）
 
 - [x] **2026-12-26 架構與手錶規格定案（`v1.2`）**：確認目標裝置為 **Garmin Forerunner 165（台灣 APAC 繁中版）**、雙軌並進（Phase A 雙向 JSON + 動作字典對齊 → Phase 2B Connect IQ 即時遙控）、實體 5 鍵優先 + 完組快速微調（選項 B）+ 最後 3-2-1 秒預告輕震 + 歸零長震雙嗶音、iOS 端提供手錶動作語言設定、手錶採免費 USB `.prg` 側載部署，並定案 `v1.2` `AppMessage` 協議（第 3.6 節）
-- [ ] **Phase A-1**：匯出並打包 `garmin_exercises_catalog.json` 至 iOS App Bundle
-- [ ] **Phase A-2**：在 App 動作模型加入 `garminCategory`、`garminExerciseName` 欄位，預先映射內建動作庫，並於自訂動作編輯頁與動作庫提供官方字典搜尋綁定 UI（含「手錶動作語言」與「3-2-1 秒預告輕震」設定）
-- [ ] **Phase A-3**：加入 `StrengthWorkoutDefinition`、`NormalizedActivityExerciseSets` 與 `ExerciseSetUpdateItem[]` Swift `Codable` 模型及雙向 JSON 匯入／匯出（支援課表匯入／匯出＋完訓組數交給 MCP 回寫 Garmin Connect＋MCP 活動組數匯入紀錄）
+- [x] **Phase A-1**：已匯出並打包 `garmin_exercises_catalog.json`（47 分類 / 1,527 官方動作，159 KB）至 iOS App Bundle，並透過 `GarminExerciseCatalog` 單元測試驗證
+- [x] **Phase A-2**：已在 `Exercise` 加入向下相容欄位 `garminCategory`、`garminExerciseName`（含 Backup V1 往返），完成 152 / 160 內建動作 100% 驗證自動對齊，並於自訂動作編輯頁、動作資料庫長按選單與「設定 → Garmin Connect 與手錶」實作官方字典搜尋綁定與「手錶動作語言／3-2-1 秒預告輕震」設定
+- [x] **Phase A-3**：已實作 `StrengthWorkoutDefinition`、`NormalizedActivityExerciseSets` 與 `ExerciseSetUpdateItem[]` Swift `Codable` 模型、嚴格 MCP 契約驗證器與雙向 JSON 匯入／匯出（支援檔案＋剪貼簿一鍵貼上／複製，含課表匯出與匯入、完訓組數匯出給 MCP 回填 Garmin Connect，以及 MCP 活動組數匯入紀錄）
 - [ ] **Phase 2B-1**：以 SideStore 實機驗證 `ConnectIQ.xcframework` URL Scheme 與 Garmin Connect 背景中繼連線，並驗證 USB `.prg` 側載至台灣版 Forerunner 165（含繁中字型與 3-2-1 秒預告輕震）
 - [ ] **Phase 2B-2**：實作 Forerunner 165 Monkey C Companion App（即時心率 + `ActivityRecording` + 開始／完組快速微調 + 休息倒數 3-2-1 預告輕震與歸零蜂鳴提示音 + 斷線事件佇列）與 iOS `GarminWatchSync` 橋接模組
 
@@ -382,3 +382,4 @@ struct ExerciseSetUpdateItem: Codable, Equatable {
 | `v1.0` | `2026-12-25` | `garminconnect-mcp` | 初版建立：完成 9 個重訓/身體組成 MCP 工具、定義 `StrengthWorkoutDefinition` / `NormalizedActivityExerciseSets` / `ExerciseSetUpdateItem` 共用契約與 Swift 參考型別、列出 iOS App 階段 2A/2B 整合路線。 |
 | `v1.1` | `2026-12-26` | `Workout-APP` | 確認雙軌並進路線（Phase A 資料與內建動作庫自動對齊 → Phase 2B Connect IQ 即時遙控）、鎖定目標手錶為 **Garmin Forerunner 165**、確認手錶採完組快速微調（選項 B）與 Snapshot + Delta 離線佇列同步策略、新增第 3.6 節 `AppMessage` `v1.1` 草案（含 `duration_s` 實測回傳以銜接 MCP `garmin_update_activity_exercise_sets`）。 |
 | `v1.2` | `2026-12-26` | `Workout-APP` | 確認目標手錶為 **台灣 APAC 繁中版 Forerunner 165**、鎖定實體 5 鍵優先與最後 3-2-1 秒預告輕震（`AppMessage` 新增 `pre_alert_vibrate` 欄位）、iOS 端新增「手錶動作語言（跟隨 App／強制英文）」設定、確認手錶採免費 USB `.prg` 側載安裝、Phase A 納入 `StrengthWorkoutDefinition` 雙向課表匯入與匯出。 |
+| `v1.2`（Phase A 完成） | `2026-12-26` | `Workout-APP` | iOS App 端正式完成並通過驗證 Phase A-1 / A-2 / A-3：打包官方 47 分類 / 1,527 動作字典、152 個內建動作 100% 驗證自動對齊、完整 `StrengthWorkoutDefinition` / `ExerciseSetUpdateItem[]` / `NormalizedActivityExerciseSets` 雙向 JSON 互通與 Backup V1 支援，已可銜接 Phase 2B Connect IQ 實機開發。 |
